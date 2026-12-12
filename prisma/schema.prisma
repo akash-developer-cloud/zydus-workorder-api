@@ -1,0 +1,275 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id                  String   @id @default(uuid())
+  username            String   @unique
+  email               String?
+  password            String
+  name                String
+  role                String   @default("USER") // SUPER_ADMIN | ADMIN | INCHARGE | USER
+  status              String   @default("active")
+  empCode             String?  @map("emp_code")
+  department          String?
+  departmentId        String?  @map("department_id")
+  mobileNo            String?  @map("mobile_no")
+  rights              String   @default("1")
+  canCancelApproved   Boolean  @default(false) @map("can_cancel_approved")
+  canAccessGrn        Boolean  @default(true) @map("can_access_grn")
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  privilegeSites      PrivilegeSite[]
+  createdWorkOrders   WorkOrder[] @relation("WoCreatedBy")
+  updatedWorkOrders   WorkOrder[] @relation("WoUpdatedBy")
+  approvedWorkOrders  WorkOrder[] @relation("WoApprovedBy")
+  cancelledWorkOrders WorkOrder[] @relation("WoCancelBy")
+  createdGrns         Grn[]       @relation("GrnCreatedBy")
+  updatedGrns         Grn[]       @relation("GrnUpdatedBy")
+  approvedGrns        Grn[]       @relation("GrnApprovedBy")
+  cancelledGrns       Grn[]       @relation("GrnCancelBy")
+
+  @@map("users")
+}
+
+model Role {
+  id          String    @id @default(uuid())
+  roleCode    String    @unique @map("role_code")
+  roleName    String    @map("role_name")
+  description String?
+  status      String    @default("active") // active | inactive
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  @@map("roles")
+}
+
+model Store {
+  id         Int         @id @default(autoincrement())
+  storeCode  String      @unique @map("store_code")
+  storeName  String      @map("store_name")
+  sequence   Int         @default(0)
+  status     String      @default("Active") // Active | InActive
+  createdAt  DateTime    @default(now()) @map("created")
+  workOrders WorkOrder[]
+
+  @@map("stores")
+}
+
+model Site {
+  id              Int                   @id @default(autoincrement())
+  siteId          Int                   @unique @map("site_id")
+  siteName        String                @map("site_name")
+  siteCode        String                @map("site_code")
+  headerImage     String?               @map("header_image")
+  billingAddress  String?               @map("billing_address")
+  signatoryName   String?               @map("signatory_name")
+  status          String                @default("Active")
+  privilegeSites  PrivilegeSite[]
+  workOrders      WorkOrder[]
+  woAttachments   WorkOrderAttachment[]
+  grnAttachments  GrnAttachment[]
+
+  @@map("site")
+}
+
+model PrivilegeSite {
+  id      Int      @id @default(autoincrement())
+  userId  String   @map("login_id")
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  siteId  Int      @map("site_id")
+  site    Site     @relation(fields: [siteId], references: [siteId], onDelete: Cascade)
+  created DateTime @default(now())
+
+  @@unique([userId, siteId])
+  @@index([siteId])
+  @@map("privilege_site")
+}
+
+model WorkOrder {
+  id             Int                   @id @default(autoincrement())
+  srNo           Int                   @map("sr_no")
+  siteId         Int                   @map("site_id")
+  site           Site                  @relation(fields: [siteId], references: [siteId])
+  workOrderNo    String                @unique @map("work_order_no")
+  workOrderDate  DateTime              @db.Date @map("work_order_date")
+  isCapex        Boolean               @default(false) @map("is_capex")
+  sub            String
+  reference      String?
+  refDate        DateTime?             @db.Date @map("ref_date")
+  storeId        Int                   @map("store_id")
+  store          Store                 @relation(fields: [storeId], references: [id])
+  vendorCode     String                @map("vendor_code")
+  vendorName     String                @map("vendorname")
+  vendorAddress  String                @map("vendoraddress")
+  vendorContact  String                @default("") @map("vendorcontact")
+  vendorPhone    String                @default("") @map("vendorphone")
+  city           String?
+  state          String?
+  contactPerson  String?               @map("contact_person")
+  createdById    String                @map("created_by_id")
+  createdBy      User                  @relation("WoCreatedBy", fields: [createdById], references: [id])
+  updatedById    String?               @map("updated_by_id")
+  updatedBy      User?                 @relation("WoUpdatedBy", fields: [updatedById], references: [id])
+  approvedById   String?               @map("approved_by_id")
+  approvedBy     User?                 @relation("WoApprovedBy", fields: [approvedById], references: [id])
+  approvedDate   DateTime?             @map("approved_date")
+  cancelById     String?               @map("cancel_by_id")
+  cancelBy       User?                 @relation("WoCancelBy", fields: [cancelById], references: [id])
+  cancelDate     DateTime?             @map("cancel_date")
+  workOrderAmt   Decimal               @default(0) @db.Decimal(14, 2) @map("work_order_amt")
+  status         String                @default("Pending")
+  approvedStatus String                @default("Pending") @map("approved_status")
+  penalty        String?
+  indemnity      String?
+  termination    String?
+  governing      String?
+  safetyClause   String?               @map("safety_clause")
+  created        DateTime              @default(now())
+  modified       DateTime              @updatedAt
+  items          WorkOrderItem[]
+  freight        FreightCharge?
+  terms          TermCondition[]
+  attachments    WorkOrderAttachment[]
+  grns           Grn[]
+
+  @@index([siteId, workOrderDate(sort: Desc)])
+  @@index([storeId])
+  @@index([status, approvedStatus])
+  @@map("work_order_data")
+}
+
+model WorkOrderItem {
+  id              Int       @id @default(autoincrement())
+  workOrderDataId Int       @map("work_order_data_id")
+  workOrder       WorkOrder @relation(fields: [workOrderDataId], references: [id], onDelete: Cascade)
+  description     String
+  qty             Decimal   @db.Decimal(12, 2)
+  um              String    @default("")
+  rate            Decimal   @db.Decimal(14, 5)
+  discount        Decimal   @default(0) @db.Decimal(12, 2)
+  percentRupee    String    @default("") @map("percent_rupee")
+  discountAmt     Decimal   @default(0) @db.Decimal(14, 2) @map("discount_amt")
+  tax             Decimal   @default(0) @db.Decimal(5, 2)
+  taxAmt          Decimal   @default(0) @db.Decimal(14, 2) @map("tax_amt")
+  netAmt          Decimal   @default(0) @db.Decimal(14, 2) @map("net_amt")
+  shortClose      Boolean   @default(false) @map("short_close")
+  preClose        Boolean   @default(false) @map("pre_close")
+  receivedQty     Decimal   @default(0) @db.Decimal(12, 2) @map("received_qty")
+  grnItems        GrnItem[]
+
+  @@index([workOrderDataId])
+  @@map("item")
+}
+
+model FreightCharge {
+  id                 Int       @id @default(autoincrement())
+  workOrderDataId    Int       @unique @map("work_order_data_id")
+  workOrder          WorkOrder @relation(fields: [workOrderDataId], references: [id], onDelete: Cascade)
+  freightAmt         Decimal   @default(0) @db.Decimal(12, 2) @map("freight_amt")
+  freightTax         Int       @default(0) @map("freight_tax")
+  freightTaxAmt      Decimal   @default(0) @db.Decimal(12, 2) @map("freight_tax_amt")
+  netFreightAmt      Decimal   @default(0) @db.Decimal(12, 2) @map("net_freight_amt")
+  freightDescription String?   @map("freight_description")
+
+  @@map("freight_charges")
+}
+
+model TermCondition {
+  id              Int       @id @default(autoincrement())
+  workOrderDataId Int       @map("work_order_data_id")
+  workOrder       WorkOrder @relation(fields: [workOrderDataId], references: [id], onDelete: Cascade)
+  code            String
+  termCondition   String    @map("term_condition")
+
+  @@index([workOrderDataId])
+  @@index([code])
+  @@map("term_condition")
+}
+
+model WorkOrderAttachment {
+  id              Int       @id @default(autoincrement())
+  workOrderDataId Int       @map("work_order_data_id")
+  workOrder       WorkOrder @relation(fields: [workOrderDataId], references: [id], onDelete: Cascade)
+  files           String
+  siteId          Int       @map("site_id")
+  site            Site      @relation(fields: [siteId], references: [siteId])
+  uploadedAt      DateTime  @default(now()) @map("uploaded_at")
+
+  @@index([workOrderDataId])
+  @@index([siteId])
+  @@map("attachment")
+}
+
+model Grn {
+  grnId              Int             @id @default(autoincrement()) @map("grn_id")
+  grnNo              String          @unique @map("grn_no")
+  invoiceNo          String          @map("invoice_no")
+  inDate             DateTime        @db.Date @map("in_date")
+  workOrderDataId    Int             @map("work_order_data_id")
+  workOrder          WorkOrder       @relation(fields: [workOrderDataId], references: [id])
+  freightAmt         Decimal         @default(0) @db.Decimal(12, 2) @map("freight_amt")
+  freightTax         Int             @default(0) @map("freight_tax")
+  freightTaxAmt      Decimal         @default(0) @db.Decimal(12, 2) @map("freight_tax_amt")
+  netFreightAmt      Decimal         @default(0) @db.Decimal(12, 2) @map("net_freight_amt")
+  freightDescription String?         @map("freight_description")
+  netGrnAmt          Decimal         @default(0) @db.Decimal(20, 2) @map("net_grn_amt")
+  createdById        String          @map("created_by")
+  createdBy          User            @relation("GrnCreatedBy", fields: [createdById], references: [id])
+  updatedById        String?         @map("updated_by")
+  updatedBy          User?           @relation("GrnUpdatedBy", fields: [updatedById], references: [id])
+  approvedById       String?         @map("approved_by")
+  approvedBy         User?           @relation("GrnApprovedBy", fields: [approvedById], references: [id])
+  approveDate        DateTime?       @map("approve_date")
+  cancelById         String?         @map("cancel_by")
+  cancelBy           User?           @relation("GrnCancelBy", fields: [cancelById], references: [id])
+  cancelDate         DateTime?       @map("cancel_date")
+  status             String          @default("Pending")
+  remarks            String?
+  created            DateTime        @default(now())
+  updated            DateTime        @updatedAt
+  items              GrnItem[]
+  attachments        GrnAttachment[]
+
+  @@index([workOrderDataId])
+  @@index([created(sort: Desc)])
+  @@index([invoiceNo])
+  @@map("grn")
+}
+
+model GrnItem {
+  id          Int           @id @default(autoincrement())
+  grnId       Int           @map("grn_id")
+  grn         Grn           @relation(fields: [grnId], references: [grnId], onDelete: Cascade)
+  itemId      Int           @map("item_id")
+  item        WorkOrderItem @relation(fields: [itemId], references: [id])
+  receivedQty Decimal       @db.Decimal(12, 2) @map("received_qty")
+  um          String        @default("")
+  grnAmt      Decimal       @default(0) @db.Decimal(14, 2) @map("grn_amt")
+  created     DateTime      @default(now())
+
+  @@index([grnId])
+  @@index([itemId])
+  @@map("grn_item")
+}
+
+model GrnAttachment {
+  id         Int      @id @default(autoincrement())
+  grnId      Int      @map("grn_id")
+  grn        Grn      @relation(fields: [grnId], references: [grnId], onDelete: Cascade)
+  file       String
+  siteId     Int      @map("site_id")
+  site       Site     @relation(fields: [siteId], references: [siteId])
+  uploadedAt DateTime @default(now()) @map("uploaded_at")
+
+  @@index([grnId])
+  @@index([siteId])
+  @@map("grn_attachment")
+}
