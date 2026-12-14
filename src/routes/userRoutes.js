@@ -10,7 +10,6 @@ import {
   searchZydusAppEmployeeHandler,
   importZydusAppUserHandler,
   getZydusAppUsersHandler,
-  syncZydusAppUserRoleHandler,
   syncZydusModuleUsers
 } from '../controllers/userController.js';
 import { authenticateToken, requireSuperAdmin } from '../middleware/authMiddleware.js';
@@ -22,9 +21,8 @@ router.use(authenticateToken);
 // Top button one-click sync for Material GRN Gatepass assigned users
 router.post('/sync-zydus-users', requireSuperAdmin, syncZydusModuleUsers);
 
-// ZydusApp & HINAI employee search & import endpoints (Super Admin only)
+// ZydusApp & HINAI employee search & import endpoints
 router.get('/zydusapp/users', getZydusAppUsersHandler);
-router.post('/zydusapp/sync-role', syncZydusAppUserRoleHandler);
 router.get('/zydusapp/sites', getZydusAppSitesHandler);
 router.get('/zydusapp/departments', getZydusAppDepartmentsHandler);
 router.get('/zydusapp/search-employee', searchZydusAppEmployeeHandler);

@@ -13,7 +13,7 @@ model User {
   email               String?
   password            String
   name                String
-  role                String   @default("USER") // SUPER_ADMIN | ADMIN | INCHARGE | USER
+  isSuperAdmin        Boolean  @default(false) @map("is_super_admin")
   status              String   @default("active")
   empCode             String?  @map("emp_code")
   department          String?
@@ -36,19 +36,6 @@ model User {
   cancelledGrns       Grn[]       @relation("GrnCancelBy")
 
   @@map("users")
-}
-
-model Role {
-  id          String    @id @default(uuid())
-  roleCode    String    @unique @map("role_code")
-  roleName    String    @map("role_name")
-  description String?
-  status      String    @default("active") // active | inactive
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
-  deletedAt   DateTime? @map("deleted_at")
-
-  @@map("roles")
 }
 
 model Store {

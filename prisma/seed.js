@@ -6,33 +6,18 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('Starting Database Seed (zydus-workorder-api)...');
 
-  const defaultRoles = [
-    { roleCode: 'USER', roleName: 'Standard User', description: 'Standard user with site-level Work Order & GRN operations' },
-    { roleCode: 'INCHARGE', roleName: 'Department Incharge', description: 'Department/Store incharge' },
-    { roleCode: 'ADMIN', roleName: 'Admin', description: 'Site administrator with approval access' },
-    { roleCode: 'SUPER_ADMIN', roleName: 'Super Administrator', description: 'Full system access across all sites and approved cancellations' }
-  ];
-
-  for (const r of defaultRoles) {
-    await prisma.role.upsert({
-      where: { roleCode: r.roleCode },
-      update: { roleName: r.roleName, description: r.description },
-      create: r
-    });
-  }
-
   const salt = await bcrypt.genSalt(10);
   const adminPassword = await bcrypt.hash('superadmin123', salt);
 
   const superAdmin = await prisma.user.upsert({
     where: { username: 'superadmin' },
-    update: { role: 'SUPER_ADMIN', canCancelApproved: true },
+    update: { isSuperAdmin: true, canCancelApproved: true },
     create: {
       username: 'superadmin',
       name: 'Super Admin',
       email: 'superadmin@zydushospitals.com',
       password: adminPassword,
-      role: 'SUPER_ADMIN',
+      isSuperAdmin: true,
       status: 'active',
       rights: '1',
       canCancelApproved: true
@@ -43,7 +28,7 @@ async function main() {
     where: {
       OR: [
         { username: { in: ['12212007', '12308014', '10000365'] } },
-        { role: 'SUPER_ADMIN' }
+        { isSuperAdmin: true }
       ]
     },
     data: { canCancelApproved: true }
@@ -155,7 +140,7 @@ async function main() {
   await prisma.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('stores', 'id'), COALESCE((SELECT MAX(id) FROM stores), 1))`);
   await prisma.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('site', 'id'), COALESCE((SELECT MAX(id) FROM site), 1))`);
 
-  console.log(`Seed complete -> superadmin: ${superAdmin.username}, roles: ${defaultRoles.length}, stores: ${storesToSeed.length}, sites: ${sitesToSeed.length}`);
+  console.log(`Seed complete -> superadmin: ${superAdmin.username}, stores: ${storesToSeed.length}, sites: ${sitesToSeed.length}`);
 }
 
 main()

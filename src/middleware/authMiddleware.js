@@ -6,9 +6,13 @@ import {
   provisionUserFromZydusApp
 } from '../services/zydusAppService.js';
 import {
-  WO_DEFAULT_RIGHTS,
-  WO_LEGACY_PRIVILEGED_CANCEL_USERNAMES
+  WO_DEFAULT_RIGHTS
 } from '../config/workOrderConfig.js';
+import {
+  canCancelApprovedDoc,
+  hasCentralPermission,
+  hasGrnAccess
+} from '../workorder/siteAccess.js';
 
 export const authenticateToken = async (req, res, next) => {
   // SECURITY: Explicitly reject token in query parameters to prevent leakage in URLs/logs/history
@@ -34,7 +38,7 @@ export const authenticateToken = async (req, res, next) => {
       username: true,
       email: true,
       name: true,
-      role: true,
+      isSuperAdmin: true,
       status: true,
       department: true,
       departmentId: true,
@@ -116,8 +120,32 @@ export const authenticateToken = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Invalid or inactive user account' });
     }
 
-    const userSitesList = await fetchZydusUserModuleSites(user, token);
-    const userPermissions = await fetchZydusUserPermissions(user);
+    const tokenIsSuperAdmin = Boolean(decoded.isSuperAdmin || decoded.role === 'SUPER_ADMIN');
+    const rawPermissions = await fetchZydusUserPermissions({
+      ...user,
+      isSuperAdmin: Boolean(user.isSuperAdmin || tokenIsSuperAdmin)
+    });
+    const userPermissions = [
+      ...new Set(
+        (Array.isArray(rawPermissions) ? rawPermissions : [])
+          .map((p) => String(p || '').trim().toUpperCase())
+          .filter(Boolean)
+      )
+    ];
+    const isSuperAdmin = Boolean(
+      user.isSuperAdmin ||
+      tokenIsSuperAdmin ||
+      userPermissions.includes('SUPER_ADMIN')
+    );
+
+    const effectiveUser = {
+      ...user,
+      isSuperAdmin,
+      rights: user.rights || WO_DEFAULT_RIGHTS,
+      permissions: userPermissions
+    };
+
+    const userSitesList = await fetchZydusUserModuleSites(effectiveUser, token);
     const defaultSite = userSitesList[0] || null;
 
     req.user = {
@@ -125,18 +153,14 @@ export const authenticateToken = async (req, res, next) => {
       username: user.username,
       email: user.email,
       name: user.name,
-      role: user.role,
+      isSuperAdmin,
       empCode: user.empCode || null,
       department: user.department || null,
       departmentId: user.departmentId || null,
       mobileNo: user.mobileNo || null,
-      rights: user.rights || WO_DEFAULT_RIGHTS,
-      canCancelApproved: Boolean(
-        user.canCancelApproved ||
-        user.role === 'SUPER_ADMIN' ||
-        WO_LEGACY_PRIVILEGED_CANCEL_USERNAMES.includes(String(user.username || '').trim())
-      ),
-      canAccessGrn: user.canAccessGrn !== false,
+      rights: effectiveUser.rights,
+      canCancelApproved: canCancelApprovedDoc(effectiveUser),
+      canAccessGrn: hasGrnAccess(effectiveUser),
       permissions: userPermissions,
       siteId: defaultSite?.id || null,
       siteCode: defaultSite?.siteCode || null,
@@ -154,7 +178,7 @@ export const authenticateToken = async (req, res, next) => {
 };
 
 export const requireAdmin = (req, res, next) => {
-  if (req.user && (req.user.role === 'ADMIN' || req.user.role === 'SUPER_ADMIN')) {
+  if (req.user && (req.user.isSuperAdmin || hasCentralPermission(req.user, 'ADMIN', 'SUPER_ADMIN'))) {
     next();
   } else {
     res.status(403).json({ success: false, message: 'Admin access required' });
@@ -162,7 +186,7 @@ export const requireAdmin = (req, res, next) => {
 };
 
 export const requireSuperAdmin = (req, res, next) => {
-  if (req.user && req.user.role === 'SUPER_ADMIN') {
+  if (req.user && (req.user.isSuperAdmin || hasCentralPermission(req.user, 'SUPER_ADMIN'))) {
     next();
   } else {
     res.status(403).json({ success: false, message: 'Super Admin access required' });

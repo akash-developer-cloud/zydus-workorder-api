@@ -10,9 +10,12 @@ import {
   provisionUserFromZydusApp
 } from '../services/zydusAppService.js';
 import {
-  WO_DEFAULT_RIGHTS,
-  WO_LEGACY_PRIVILEGED_CANCEL_USERNAMES
+  WO_DEFAULT_RIGHTS
 } from '../config/workOrderConfig.js';
+import {
+  canCancelApprovedDoc,
+  hasGrnAccess
+} from '../workorder/siteAccess.js';
 
 // HTTPS Agent for HINAI SSL certificates
 const httpsAgent = new https.Agent({
@@ -23,11 +26,28 @@ const httpsAgent = new https.Agent({
  * Helper to build user session payload and issue JWT token
  */
 const issueUserSession = async (res, user) => {
+  // Fetch module permissions assigned to user in ZydusApp
+  const rawPermissions = await fetchZydusUserPermissions(user);
+  const userPermissions = [
+    ...new Set(
+      (Array.isArray(rawPermissions) ? rawPermissions : [])
+        .map((p) => String(p || '').trim().toUpperCase())
+        .filter(Boolean)
+    )
+  ];
+  const isSuperAdmin = Boolean(user.isSuperAdmin || userPermissions.includes('SUPER_ADMIN'));
+  const effectiveUser = {
+    ...user,
+    isSuperAdmin,
+    rights: user.rights || WO_DEFAULT_RIGHTS,
+    permissions: userPermissions
+  };
+
   // Fetch assigned site rights for user specifically for this module
-  let userSitesList = await fetchZydusUserModuleSites(user);
+  let userSitesList = await fetchZydusUserModuleSites(effectiveUser);
   if (!userSitesList) userSitesList = [];
 
-  // Prioritize 'AHM' site as default site for SUPER_ADMIN, ADMIN, and multi-site users
+  // Prioritize 'AHM' site as default site for multi-site users
   userSitesList.sort((a, b) => {
     if (a.siteCode === 'AHM') return -1;
     if (b.siteCode === 'AHM') return 1;
@@ -44,7 +64,7 @@ const issueUserSession = async (res, user) => {
     {
       id: user.id,
       username: user.username,
-      role: user.role,
+      isSuperAdmin,
       siteId: defaultSite?.id,
       siteCode: defaultSite?.siteCode
     },
@@ -52,25 +72,18 @@ const issueUserSession = async (res, user) => {
     { expiresIn: '24h' }
   );
 
-  // Fetch module permissions assigned to user in ZydusApp
-  const userPermissions = await fetchZydusUserPermissions(user);
-
   const userProfile = {
     id: user.id,
     username: user.username,
     email: user.email,
     name: user.name,
-    role: user.role,
+    isSuperAdmin,
     empCode: user.empCode || null,
     department: user.department || null,
     mobileNo: user.mobileNo || null,
-    rights: user.rights || WO_DEFAULT_RIGHTS,
-    canCancelApproved: Boolean(
-      user.canCancelApproved ||
-      user.role === 'SUPER_ADMIN' ||
-      WO_LEGACY_PRIVILEGED_CANCEL_USERNAMES.includes(String(user.username || '').trim())
-    ),
-    canAccessGrn: user.canAccessGrn !== false,
+    rights: effectiveUser.rights,
+    canCancelApproved: canCancelApprovedDoc(effectiveUser),
+    canAccessGrn: hasGrnAccess(effectiveUser),
     permissions: userPermissions,
     defaultSite,
     sites: userSitesList
@@ -96,7 +109,7 @@ export const login = async (req, res) => {
     const superAdminUser = await prisma.user.findFirst({
       where: {
         username: { equals: sanitizedUsername, mode: 'insensitive' },
-        role: 'SUPER_ADMIN'
+        isSuperAdmin: true
       }
     });
 

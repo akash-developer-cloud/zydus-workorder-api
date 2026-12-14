@@ -14,9 +14,26 @@ import { getZydusAppSites } from '../config/zydusappDb.js';
 
 const LEGACY_PRIVILEGED_CANCEL_USERNAMES = new Set(WO_LEGACY_PRIVILEGED_CANCEL_USERNAMES);
 
+export const getPermissionSet = (user) => {
+  if (!user || !Array.isArray(user.permissions)) return new Set();
+  return new Set(
+    user.permissions
+      .map((p) => String(p || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+};
+
+export const hasCentralPermission = (user, ...names) => {
+  if (!user) return false;
+  if (user.isSuperAdmin) return true;
+  const perms = getPermissionSet(user);
+  if (perms.has('SUPER_ADMIN') || perms.has('ALL')) return true;
+  return names.some((name) => perms.has(String(name || '').trim().toUpperCase()));
+};
+
 export const hasWoRights = (user) => {
   if (!user) return false;
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.isSuperAdmin || hasCentralPermission(user, 'SUPER_ADMIN', 'ADMIN', 'ALL', 'WO')) return true;
   if (user.rights !== undefined && user.rights !== null) {
     return String(user.rights) === WO_DEFAULT_RIGHTS;
   }
@@ -25,14 +42,21 @@ export const hasWoRights = (user) => {
 
 export const hasGrnAccess = (user) => {
   if (!hasWoRights(user)) return false;
-  if (user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') return true;
+  if (user.isSuperAdmin || hasCentralPermission(user, 'ADMIN', 'SUPER_ADMIN', 'ALL', 'GRN')) return true;
+  const perms = getPermissionSet(user);
+  const hasGenericCrud =
+    perms.has('READ') || perms.has('CREATE') || perms.has('UPDATE') || perms.has('DELETE');
+  if (perms.has('WO') && !perms.has('GRN') && !hasGenericCrud) {
+    return false;
+  }
   if (user.canAccessGrn === false) return false;
   return true;
 };
 
 export const canCancelApprovedDoc = (user) => {
   if (!hasWoRights(user)) return false;
-  if (user.role === 'SUPER_ADMIN') return true;
+  if (user.isSuperAdmin) return true;
+  if (hasCentralPermission(user, 'CANCEL_APPROVED', 'SUPER_ADMIN', 'ADMIN', 'ALL')) return true;
   if (user.canCancelApproved === true) return true;
   return LEGACY_PRIVILEGED_CANCEL_USERNAMES.has(String(user.username || '').trim());
 };
@@ -147,7 +171,7 @@ const syncDynamicZydusSites = async (zydusSites = []) => {
 export const resolveAllowedSites = async (user, { excludeSiteId = null, authHeader = null } = {}) => {
   let dynamicZydusSites = [];
 
-  if (user?.role === 'SUPER_ADMIN') {
+  if (user?.isSuperAdmin) {
     const apiSites = await fetchZydusSitesFromApi(authHeader).catch(() => []);
     if (Array.isArray(apiSites) && apiSites.length > 0) {
       dynamicZydusSites = syncZydusSitesToLocal(apiSites);
@@ -169,7 +193,7 @@ export const resolveAllowedSites = async (user, { excludeSiteId = null, authHead
   const allowedMap = new Map(syncedDynamic.map((s) => [s.siteId, s]));
 
   // Also include local privilege_site assignments if configured
-  if (user?.id && user?.role !== 'SUPER_ADMIN') {
+  if (user?.id && !user?.isSuperAdmin) {
     const privRows = await prisma.privilegeSite.findMany({
       where: { userId: user.id },
       include: { site: true }
@@ -181,8 +205,8 @@ export const resolveAllowedSites = async (user, { excludeSiteId = null, authHead
     }
   }
 
-  // Fallback to local site table for SUPER_ADMIN only if ZydusApp was completely unreachable
-  if (user?.role === 'SUPER_ADMIN' && allowedMap.size === 0) {
+  // Fallback to local site table for Super Admin only if ZydusApp was completely unreachable
+  if (user?.isSuperAdmin && allowedMap.size === 0) {
     const localSites = await prisma.site.findMany({
       where: { status: 'Active' },
       orderBy: { id: 'asc' }

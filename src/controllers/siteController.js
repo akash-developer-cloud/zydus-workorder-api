@@ -23,8 +23,8 @@ export const getUserSites = async (req, res) => {
       return response.success(res, 'User sites fetched successfully', userSites);
     }
 
-    // 2. If SUPER_ADMIN, fallback to all active sites
-    if (user && user.role === 'SUPER_ADMIN') {
+    // 2. If Super Admin, fallback to all active sites
+    if (user && user.isSuperAdmin) {
       const allZydusSites = await fetchZydusSitesFromApi(authHeader);
       if (allZydusSites && allZydusSites.length > 0) {
         const synced = syncZydusSitesToLocal(allZydusSites);

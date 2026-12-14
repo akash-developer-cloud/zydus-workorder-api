@@ -37,25 +37,25 @@ describe('Work Order & GRN Management API', () => {
     });
 
     superAdmin = await prisma.user.findFirst({
-      where: { role: 'SUPER_ADMIN', status: 'active' }
+      where: { isSuperAdmin: true, status: 'active' }
     });
-    assert.ok(superAdmin, 'Seeded SUPER_ADMIN user must exist');
+    assert.ok(superAdmin, 'Seeded super admin user must exist');
 
     superAdminToken = jwt.sign(
-      { id: superAdmin.id, username: superAdmin.username, role: superAdmin.role },
+      { id: superAdmin.id, username: superAdmin.username, isSuperAdmin: true },
       jwtSecret,
       { expiresIn: '1h' }
     );
 
     restrictedUser = await prisma.user.upsert({
       where: { username: 'test_wo_restricted_vad' },
-      update: { status: 'active', rights: '1', canCancelApproved: false, canAccessGrn: true },
+      update: { status: 'active', isSuperAdmin: false, rights: '1', canCancelApproved: false, canAccessGrn: true },
       create: {
         username: 'test_wo_restricted_vad',
         email: 'restricted@zydus.test',
         password: 'testpassword123',
         name: 'Test Restricted Vadodara User',
-        role: 'USER',
+        isSuperAdmin: false,
         status: 'active',
         rights: '1',
         canCancelApproved: false,
@@ -70,7 +70,7 @@ describe('Work Order & GRN Management API', () => {
     });
 
     restrictedToken = jwt.sign(
-      { id: restrictedUser.id, username: restrictedUser.username, role: restrictedUser.role },
+      { id: restrictedUser.id, username: restrictedUser.username, isSuperAdmin: false },
       jwtSecret,
       { expiresIn: '1h' }
     );

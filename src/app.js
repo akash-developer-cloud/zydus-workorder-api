@@ -7,7 +7,6 @@ import { fileURLToPath } from 'url';
 import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import siteRoutes from './routes/siteRoutes.js';
-import roleRoutes from './routes/roleRoutes.js';
 import masterRoutes from './workorder/masterRoutes.js';
 import workOrderRoutes from './workorder/workOrderRoutes.js';
 import workOrderExtraRoutes from './workorder/workOrderExtraRoutes.js';
@@ -65,8 +64,6 @@ const mountRoutes = (prefix) => {
   app.use(`${prefix}/v1/users`, userRoutes);
   app.use(`${prefix}/sites`, siteRoutes);
   app.use(`${prefix}/v1/sites`, siteRoutes);
-  app.use(`${prefix}/roles`, roleRoutes);
-  app.use(`${prefix}/v1/roles`, roleRoutes);
   app.use(`${prefix}/masters`, masterRoutes);
   app.use(`${prefix}/v1/masters`, masterRoutes);
   app.use(`${prefix}/work-orders`, workOrderRoutes);

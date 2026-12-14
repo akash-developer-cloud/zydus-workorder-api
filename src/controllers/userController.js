@@ -18,7 +18,7 @@ export const getUsers = async (req, res) => {
     const skip = (pageNum - 1) * pageSize;
 
     const where = {
-      role: { not: 'SUPER_ADMIN' }
+      isSuperAdmin: false
     };
 
     if (search && search.trim()) {
@@ -27,7 +27,6 @@ export const getUsers = async (req, res) => {
         { username: { contains: s, mode: 'insensitive' } },
         { name: { contains: s, mode: 'insensitive' } },
         { email: { contains: s, mode: 'insensitive' } },
-        { role: { contains: s, mode: 'insensitive' } },
         { empCode: { contains: s, mode: 'insensitive' } },
         { department: { contains: s, mode: 'insensitive' } }
       ];
@@ -43,7 +42,7 @@ export const getUsers = async (req, res) => {
           username: true,
           email: true,
           name: true,
-          role: true,
+          isSuperAdmin: true,
           status: true,
           empCode: true,
           department: true,
@@ -93,7 +92,7 @@ export const getUserById = async (req, res) => {
         username: true,
         email: true,
         name: true,
-        role: true,
+        isSuperAdmin: true,
         status: true,
         empCode: true,
         department: true,
@@ -102,7 +101,7 @@ export const getUserById = async (req, res) => {
       }
     });
 
-    if (!user || user.role === 'SUPER_ADMIN') {
+    if (!user || user.isSuperAdmin) {
       return response.notFound(res, 'User not found');
     }
 
@@ -120,7 +119,7 @@ export const getUserById = async (req, res) => {
 
 export const createUser = async (req, res) => {
   try {
-    const { username, email, password, name, role, siteIds, empCode, department, departmentId } = req.body;
+    const { username, email, password, name, empCode, department, departmentId } = req.body;
 
     if (!username || !password || !name) {
       return response.badRequest(res, 'Username, password, and name are required');
@@ -139,7 +138,6 @@ export const createUser = async (req, res) => {
         email: email ? email.trim() : null,
         password: hashedPassword,
         name: name.trim(),
-        role: role || 'USER',
         empCode: empCode ? empCode.trim() : null,
         department: department ? department.trim() : null,
         departmentId: departmentId ? String(departmentId).trim() : null
@@ -149,7 +147,7 @@ export const createUser = async (req, res) => {
         username: true,
         email: true,
         name: true,
-        role: true,
+        isSuperAdmin: true,
         status: true,
         empCode: true,
         department: true,
@@ -167,17 +165,16 @@ export const createUser = async (req, res) => {
 export const updateUser = async (req, res) => {
   try {
     const { id } = req.params;
-    const { email, password, name, role, status, siteIds, empCode, department, departmentId } = req.body;
+    const { email, password, name, status, empCode, department, departmentId } = req.body;
 
     const targetUser = await prisma.user.findUnique({ where: { id } });
-    if (!targetUser || targetUser.role === 'SUPER_ADMIN') {
+    if (!targetUser || targetUser.isSuperAdmin) {
       return response.forbidden(res, 'Super Admin accounts cannot be modified');
     }
 
     const updateData = {};
     if (email !== undefined) updateData.email = email ? email.trim() : null;
     if (name !== undefined) updateData.name = name.trim();
-    if (role !== undefined) updateData.role = role;
     if (status !== undefined) updateData.status = status;
     if (empCode !== undefined) updateData.empCode = empCode ? empCode.trim() : null;
     if (department !== undefined) updateData.department = department ? department.trim() : null;
@@ -195,7 +192,7 @@ export const updateUser = async (req, res) => {
         username: true,
         email: true,
         name: true,
-        role: true,
+        isSuperAdmin: true,
         status: true,
         empCode: true,
         department: true,
@@ -215,7 +212,7 @@ export const deleteUser = async (req, res) => {
     const { id } = req.params;
 
     const targetUser = await prisma.user.findUnique({ where: { id } });
-    if (!targetUser || targetUser.role === 'SUPER_ADMIN') {
+    if (!targetUser || targetUser.isSuperAdmin) {
       return response.forbidden(res, 'Super Admin accounts cannot be deleted');
     }
 
@@ -279,7 +276,7 @@ export const searchZydusAppEmployeeHandler = async (req, res) => {
           { username: { in: usernames } }
         ]
       },
-      select: { id: true, username: true, empCode: true, name: true, role: true, status: true }
+      select: { id: true, username: true, empCode: true, name: true, isSuperAdmin: true, status: true }
     });
 
     const existingMap = new Map();
@@ -311,7 +308,7 @@ export const searchZydusAppEmployeeHandler = async (req, res) => {
  */
 export const importZydusAppUserHandler = async (req, res) => {
   try {
-    const { empCode, username, name, email, role, siteIds, department, departmentId } = req.body;
+    const { empCode, username, name, email, department, departmentId } = req.body;
 
     if (!username || !name) {
       return response.badRequest(res, 'Username and employee name are required');
@@ -343,7 +340,6 @@ export const importZydusAppUserHandler = async (req, res) => {
         name: name.trim(),
         email: email && email.trim() ? email.trim() : null,
         password: placeholderPassword,
-        role: role || 'USER',
         status: 'active',
         empCode: sanitizedEmpCode,
         department: department ? department.trim() : null,
@@ -354,7 +350,7 @@ export const importZydusAppUserHandler = async (req, res) => {
         username: true,
         email: true,
         name: true,
-        role: true,
+        isSuperAdmin: true,
         status: true,
         empCode: true,
         department: true,
@@ -396,7 +392,7 @@ export const getZydusAppUsersHandler = async (req, res) => {
           { username: { in: usernames } }
         ]
       },
-      select: { id: true, username: true, empCode: true, role: true, status: true }
+      select: { id: true, username: true, empCode: true, isSuperAdmin: true, status: true }
     });
 
     const existingMap = new Map();
@@ -420,8 +416,8 @@ export const getZydusAppUsersHandler = async (req, res) => {
         mobileNumber: u.mobile_number || u.phone_number || '',
         department: u.dept?.his_dept_name || u.emp_dept || '',
         departmentId: u.dept?.his_dept_id ? String(u.dept.his_dept_id) : (u.emp_dept ? String(u.emp_dept) : null),
-        existingRole: existing ? existing.role : null,
-        gatePassUserId: existing ? existing.id : null,
+        isSuperAdmin: existing ? existing.isSuperAdmin : false,
+        workorderUserId: existing ? existing.id : null,
         status: existing ? existing.status : 'inactive'
       };
     });
@@ -441,93 +437,7 @@ export const getZydusAppUsersHandler = async (req, res) => {
 };
 
 /**
- * Assign role to a ZydusApp user and sync into Gate Pass DB
- */
-export const syncZydusAppUserRoleHandler = async (req, res) => {
-  try {
-    const { empCode, username, name, email, department, departmentId, deptId, his_dept_id, mobileNumber, role } = req.body;
-    const resolvedDeptId = departmentId || deptId || his_dept_id || null;
-
-    if (!username && !empCode) {
-      return response.badRequest(res, 'Username or Employee Code is required');
-    }
-
-    const assignedRole = role || 'USER';
-    const sanitizedUsername = String(username || empCode).trim();
-    const sanitizedEmpCode = empCode ? String(empCode).trim() : null;
-
-    // Check if user already exists in Gate Pass DB
-    let existingUser = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { username: { equals: sanitizedUsername, mode: 'insensitive' } },
-          ...(sanitizedEmpCode ? [{ empCode: { equals: sanitizedEmpCode, mode: 'insensitive' } }] : [])
-        ]
-      }
-    });
-
-    if (existingUser) {
-      // Update role & info
-      const updatedUser = await prisma.user.update({
-        where: { id: existingUser.id },
-        data: {
-          role: assignedRole,
-          name: name ? name.trim() : existingUser.name,
-          email: email ? email.trim() : existingUser.email,
-          department: department ? department.trim() : existingUser.department,
-          departmentId: resolvedDeptId ? String(resolvedDeptId).trim() : existingUser.departmentId,
-          mobileNumber: mobileNumber ? String(mobileNumber).trim() : existingUser.mobileNumber,
-          status: 'active'
-        },
-        select: {
-          id: true,
-          username: true,
-          empCode: true,
-          name: true,
-          role: true,
-          status: true,
-          department: true,
-          departmentId: true
-        }
-      });
-      return response.success(res, 'User role updated successfully', updatedUser);
-    }
-
-    // Create user in Gate Pass with assigned role
-    const placeholderPassword = await bcrypt.hash(`HINAI_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`, 10);
-    const newUser = await prisma.user.create({
-      data: {
-        username: sanitizedUsername,
-        empCode: sanitizedEmpCode,
-        name: (name || sanitizedUsername).trim(),
-        email: email ? email.trim() : null,
-        password: placeholderPassword,
-        role: assignedRole,
-        department: department ? department.trim() : null,
-        departmentId: resolvedDeptId ? String(resolvedDeptId).trim() : null,
-        status: 'active'
-      },
-      select: {
-        id: true,
-        username: true,
-        empCode: true,
-        name: true,
-        role: true,
-        status: true,
-        department: true,
-        departmentId: true
-      }
-    });
-
-    return response.created(res, 'User synced and role assigned successfully', newUser);
-  } catch (error) {
-    console.error('[syncZydusAppUserRoleHandler] Error:', error);
-    return response.serverError(res, 'Failed to assign role to ZydusApp user', error);
-  }
-};
-
-/**
- * Automatically sync all users who have MATERIAL_GRN_GATEPASS assigned in ZydusApp
+ * Automatically sync all users who have Work Order / GRN module permissions in ZydusApp
  */
 export const syncZydusModuleUsers = async (req, res) => {
   try {
@@ -561,7 +471,6 @@ export const syncZydusModuleUsers = async (req, res) => {
             email: zUser.email && zUser.email.trim() ? zUser.email.trim() : null,
             department: zUser.emp_dept || null,
             password: placeholderPassword,
-            role: 'USER',
             status: 'active'
           }
         });

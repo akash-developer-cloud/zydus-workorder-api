@@ -28,7 +28,7 @@ const getModuleKeys = () => {
 const getSystemToken = () => {
   const secret = process.env.JWT_SECRET || 'f8e58beca9b6aee6f4e2efa97a3880856d87da7bb1a98d25db1fdc89645dc2da';
   return jwt.sign(
-    { id: 1, username: 'admin', isSuperAdmin: true, role: 'SUPER_ADMIN' },
+    { id: 1, username: 'admin', isSuperAdmin: true },
     secret,
     { expiresIn: '2h' }
   );
@@ -177,7 +177,7 @@ export const syncZydusSitesToLocal = (zydusSites = []) => {
 export const fetchZydusUserModuleSites = async (user, token = null) => {
   if (!user) return [];
 
-  if (user.role === 'SUPER_ADMIN') {
+  if (user.isSuperAdmin) {
     const allSites = await fetchZydusSitesFromApi(token);
     if (allSites && allSites.length > 0) {
       return syncZydusSitesToLocal(allSites);
@@ -251,8 +251,8 @@ export const fetchZydusModuleAssignedUsers = async () => {
 export const fetchZydusUserPermissions = async (user) => {
   if (!user) return ['WO', 'GRN'];
 
-  if (user.role === 'SUPER_ADMIN') {
-    return ['WO', 'GRN', 'CREATE', 'UPDATE', 'DELETE', 'READ'];
+  if (user.isSuperAdmin) {
+    return ['SUPER_ADMIN', 'ALL', 'WO', 'GRN', 'CREATE', 'UPDATE', 'DELETE', 'READ'];
   }
 
   const identifier = String(user.empCode || user.username || user.loginId || user.id || '').trim();
@@ -271,8 +271,34 @@ export const fetchZydusUserPermissions = async (user) => {
     `;
     const result = await zydusPool.query(query, [identifier, moduleKeys]);
     if (result.rows && result.rows.length > 0) {
-      const perms = result.rows.map((r) => r.permission_name).filter(Boolean);
+      const perms = [
+        ...new Set(
+          result.rows
+            .map((r) => String(r.permission_name || '').trim().toUpperCase())
+            .filter(Boolean)
+        )
+      ];
       return perms.length > 0 ? perms : ['WO', 'GRN'];
+    }
+
+    // Check if central auth grants SUPER_ADMIN / ADMIN via user_roles
+    const roleQuery = `
+      SELECT DISTINCT UPPER(r.name) AS role_name
+      FROM users u
+      JOIN user_roles ur ON ur.user_id = u.id
+      JOIN roles r ON ur.role_id = r.id
+      WHERE (u.emp_id = $1 OR u.username = $1 OR u.id::text = $1)
+        AND UPPER(r.name) IN ('SUPER_ADMIN', 'ADMIN')
+    `;
+    const roleRes = await zydusPool.query(roleQuery, [identifier]);
+    if (roleRes.rows && roleRes.rows.length > 0) {
+      const roleNames = roleRes.rows.map((r) => r.role_name);
+      if (roleNames.includes('SUPER_ADMIN')) {
+        return ['SUPER_ADMIN', 'ALL', 'WO', 'GRN', 'CREATE', 'UPDATE', 'DELETE', 'READ'];
+      }
+      if (roleNames.includes('ADMIN')) {
+        return ['ADMIN', 'WO', 'GRN', 'CREATE', 'UPDATE', 'DELETE', 'READ'];
+      }
     }
   } catch (err) {
     console.error('[fetchZydusUserPermissions] Error:', err.message);
@@ -299,10 +325,12 @@ export const verifyAndFetchZydusModuleUser = async (identifiers = []) => {
         u.email,
         u.emp_dept,
         u.is_active,
+        p.permission_name,
         r.name as role_name
       FROM users u
       JOIN user_module_permissions ump ON ump.user_id = u.id
       JOIN modules m ON ump.module_id = m.id
+      LEFT JOIN permissions p ON ump.permission_id = p.id
       LEFT JOIN user_roles ur ON ur.user_id = u.id
       LEFT JOIN roles r ON ur.role_id = r.id
       WHERE (u.emp_id = ANY($1::text[]) OR u.username = ANY($1::text[]) OR u.id::text = ANY($1::text[]))
@@ -329,7 +357,7 @@ export const verifyAndFetchZydusModuleUser = async (identifiers = []) => {
       JOIN user_roles ur ON ur.user_id = u.id
       JOIN roles r ON ur.role_id = r.id
       WHERE (u.emp_id = ANY($1::text[]) OR u.username = ANY($1::text[]) OR u.id::text = ANY($1::text[]))
-        AND r.name IN ('SUPER_ADMIN', 'ADMIN')
+        AND UPPER(r.name) IN ('SUPER_ADMIN', 'ADMIN')
         AND (u.is_active = true OR u.is_active IS NULL)
       LIMIT 1;
     `;
@@ -369,14 +397,15 @@ export const provisionUserFromZydusApp = async (identifiers = []) => {
       }
     });
 
+    const isSuperAdmin =
+      String(zydusData.role_name || '').trim().toUpperCase() === 'SUPER_ADMIN' ||
+      String(zydusData.permission_name || '').trim().toUpperCase() === 'SUPER_ADMIN';
+
     if (!localUser) {
       const placeholderPassword = await bcrypt.hash(
         `HINAI_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
         10
       );
-      const role = zydusData.role_name === 'SUPER_ADMIN'
-        ? 'SUPER_ADMIN'
-        : (zydusData.role_name === 'ADMIN' ? 'ADMIN' : 'USER');
 
       localUser = await prisma.user.create({
         data: {
@@ -386,8 +415,8 @@ export const provisionUserFromZydusApp = async (identifiers = []) => {
           email: zydusData.email && zydusData.email.trim() ? zydusData.email.trim() : null,
           department: zydusData.emp_dept ? String(zydusData.emp_dept) : null,
           password: placeholderPassword,
-          role,
-          canCancelApproved: role === 'SUPER_ADMIN',
+          isSuperAdmin,
+          canCancelApproved: isSuperAdmin,
           status: 'active'
         }
       });
@@ -397,6 +426,7 @@ export const provisionUserFromZydusApp = async (identifiers = []) => {
         data: {
           name: zydusData.full_name || localUser.name,
           email: zydusData.email && zydusData.email.trim() ? zydusData.email.trim() : localUser.email,
+          isSuperAdmin: localUser.isSuperAdmin || isSuperAdmin,
           status: 'active'
         }
       });
