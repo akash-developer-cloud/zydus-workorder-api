@@ -469,6 +469,10 @@ export const createWorkOrder = async (req, res) => {
 
     const { isoDate, fy } = getISTDateParts();
     const woDate = parseDateOnly(data.workOrderDate || isoDate);
+    if (!woDate) {
+      cleanupUploadedFiles(uploadedFiles);
+      return response.badRequest(res, 'Invalid workOrderDate');
+    }
     const refDate = data.refDate ? parseDateOnly(data.refDate) : null;
     const isCapex = Boolean(data.capex ?? data.isCapex);
 

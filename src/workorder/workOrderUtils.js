@@ -171,7 +171,7 @@ export const calculateWorkOrderItem = (rawItem) => {
   }
   discountAmt = round2(discountAmt);
 
-  const netBeforeTax = grossAmount - discountAmt;
+  const netBeforeTax = Math.max(0, grossAmount - discountAmt);
   const taxAmt = round2(netBeforeTax * (tax / 100));
   const netAmt = round2(netBeforeTax + taxAmt);
 

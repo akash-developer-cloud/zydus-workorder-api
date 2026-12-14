@@ -101,7 +101,7 @@ export const authenticateToken = async (req, res, next) => {
       canCancelApproved: canCancelApprovedDoc(effectiveUser),
       canReadReports: canReadReports(effectiveUser),
       permissions: effectiveUser.permissions,
-      siteId: defaultSite?.id || null,
+      siteId: defaultSite?.siteId ?? defaultSite?.id ?? null,
       siteCode: defaultSite?.siteCode || null,
       siteName: defaultSite?.siteName || null,
       defaultSite,

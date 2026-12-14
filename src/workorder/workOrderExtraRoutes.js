@@ -4,7 +4,12 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { listWorkOrderDocs, deleteWorkOrderDoc } from './workOrderController.js';
-import { getTermCodes, getHinaiPosByDate } from './masterController.js';
+import {
+  getTermCodes,
+  getHinaiPosByDate,
+  getHinaiPoDetail,
+  generateHinaiPoPdf
+} from './masterController.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +22,10 @@ router.delete('/work-order-docs/:attachmentId', authenticateToken, deleteWorkOrd
 
 router.get('/terms/codes', authenticateToken, getTermCodes);
 router.get('/hinai/pos', authenticateToken, getHinaiPosByDate);
+router.get('/hinai/pos/pdf', authenticateToken, generateHinaiPoPdf);
+router.get('/hinai/pos/detail', authenticateToken, getHinaiPoDetail);
+router.get('/hinai/pos/:docNumber/pdf', authenticateToken, generateHinaiPoPdf);
+router.get('/hinai/pos/:docNumber', authenticateToken, getHinaiPoDetail);
 
 router.get('/files/:folder/:filename', authenticateToken, (req, res) => {
   const folder = req.params.folder;

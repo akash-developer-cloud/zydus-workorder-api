@@ -10,6 +10,8 @@ import {
   convertToIndianCurrency,
   getISTDateParts
 } from '../src/workorder/workOrderUtils.js';
+import { streamHinaiPoPdf } from '../src/workorder/hinaiPoPdfService.js';
+import { Writable } from 'node:stream';
 
 describe('Work Order & GRN Management API', () => {
   let server;
@@ -490,6 +492,24 @@ describe('Work Order & GRN Management API', () => {
       headers: { Authorization: `Bearer ${superAdminToken}` }
     });
     assert.strictEqual(delWoDocRes.status, 200);
+
+    // 5k. GRN list search matches site name/code
+    const grnSearchSiteRes = await fetch(`${baseUrl}/grns?search=Ahmedabad`, {
+      headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    assert.strictEqual(grnSearchSiteRes.status, 200);
+    const grnSearchSiteBody = await grnSearchSiteRes.json();
+    assert.ok(
+      grnSearchSiteBody.data.some((g) => g.grnId === createdGrnId),
+      'GRN list search by site name should return matching GRNs'
+    );
+
+    const grnSearchMissRes = await fetch(`${baseUrl}/grns?search=NonExistentSiteXYZ`, {
+      headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    assert.strictEqual(grnSearchMissRes.status, 200);
+    const grnSearchMissBody = await grnSearchMissRes.json();
+    assert.ok(!grnSearchMissBody.data.some((g) => g.grnId === createdGrnId));
   });
 
   test('6. Reports & Cancel Work Order', async () => {
@@ -533,5 +553,65 @@ describe('Work Order & GRN Management API', () => {
     const cancelWoBody = await cancelWoRes.json();
     assert.strictEqual(cancelWoBody.data.status, 'Cancel');
     assert.strictEqual(cancelWoBody.data.approvedStatus, 'Cancel');
+  });
+
+  test('7. HINAI PO detail/PDF validation and PDF stream rendering', async () => {
+    const missingDetailRes = await fetch(`${baseUrl}/hinai/pos/detail`, {
+      headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    assert.strictEqual(missingDetailRes.status, 400);
+
+    const missingPdfRes = await fetch(`${baseUrl}/hinai/pos/pdf`, {
+      headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    assert.strictEqual(missingPdfRes.status, 400);
+
+    const chunks = [];
+    const headers = {};
+    const mockRes = new Writable({
+      write(chunk, _encoding, cb) {
+        chunks.push(Buffer.from(chunk));
+        cb();
+      }
+    });
+    mockRes.setHeader = (k, v) => {
+      headers[String(k).toLowerCase()] = v;
+    };
+
+    await new Promise((resolve, reject) => {
+      mockRes.on('finish', resolve);
+      mockRes.on('error', reject);
+      streamHinaiPoPdf(
+        {
+          poNumber: 'PO-1001-ZANVM-009557',
+          poDate: '2026-12-02',
+          vendorName: 'ABC Medical Supplies',
+          storeName: 'Central Store',
+          orgstructid: '2567859',
+          createdBy: 'hinai_user',
+          approvalStatus: 'Approved',
+          documentStatus: 'Pending',
+          remarks: 'Urgent hospital supply',
+          totalAmount: 11800,
+          lineItems: [
+            {
+              itemCode: 'ITM001',
+              itemDescription: 'Surgical Gloves',
+              uom: 'BOX',
+              orderedQty: 10,
+              rate: 1000,
+              taxAmount: 1800,
+              netAmount: 11800
+            }
+          ]
+        },
+        superAdmin,
+        mockRes
+      );
+    });
+
+    const pdfBuf = Buffer.concat(chunks);
+    assert.strictEqual(headers['content-type'], 'application/pdf');
+    assert.strictEqual(pdfBuf.subarray(0, 4).toString('utf-8'), '%PDF');
   });
 });

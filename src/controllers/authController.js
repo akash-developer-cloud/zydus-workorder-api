@@ -36,7 +36,8 @@ const issueUserSession = async (res, user) => {
 
   const defaultSite = userSitesList.length > 0
     ? {
-        id: userSitesList[0].id,
+        id: userSitesList[0].siteId ?? userSitesList[0].id,
+        siteId: userSitesList[0].siteId ?? null,
         siteCode: userSitesList[0].siteCode,
         siteName: userSitesList[0].siteName
       }
@@ -48,7 +49,7 @@ const issueUserSession = async (res, user) => {
       username: user.username,
       empCode: user.empCode,
       isSuperAdmin: user.isSuperAdmin,
-      siteId: defaultSite?.id,
+      siteId: defaultSite?.siteId ?? defaultSite?.id,
       siteCode: defaultSite?.siteCode
     },
     process.env.JWT_SECRET || 'f8e58beca9b6aee6f4e2efa97a3880856d87da7bb1a98d25db1fdc89645dc2da',
@@ -63,6 +64,7 @@ const issueUserSession = async (res, user) => {
     isSuperAdmin: user.isSuperAdmin,
     empCode: user.empCode || null,
     department: user.department || null,
+    departmentId: user.departmentId || null,
     mobileNo: user.mobileNo || null,
     hasWoRights: hasWoRights(user),
     canAccessGrn: hasGrnAccess(user),
@@ -76,6 +78,9 @@ const issueUserSession = async (res, user) => {
     canCancelApproved: canCancelApprovedDoc(user),
     canReadReports: canReadReports(user),
     permissions: user.permissions,
+    siteId: defaultSite?.siteId ?? defaultSite?.id ?? null,
+    siteCode: defaultSite?.siteCode || null,
+    siteName: defaultSite?.siteName || null,
     defaultSite,
     sites: userSitesList
   };

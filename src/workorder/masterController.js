@@ -3,10 +3,12 @@ import response from '../utils/response.js';
 import {
   getOracleVendorByCode,
   getOracleVendorsList,
+  getOraclePoDetails,
   getOraclePoDocNumbersByDate
 } from '../services/oracleQueryService.js';
 import { resolveAllowedSites, canReadDoc } from './siteAccess.js';
 import { DEFAULT_LEGAL_CLAUSES, parseDateOnly } from './workOrderUtils.js';
+import { streamHinaiPoPdf } from './hinaiPoPdfService.js';
 import { WO_HINAI_DEFAULT_ORGSTRUCT_CODE } from '../config/workOrderConfig.js';
 
 export const getMasterSites = async (req, res) => {
@@ -101,5 +103,55 @@ export const getHinaiPosByDate = async (req, res) => {
     return response.success(res, 'HINAI POs retrieved successfully', docNumbers);
   } catch (error) {
     return response.serverError(res, 'Failed to fetch HINAI POs', error);
+  }
+};
+
+const resolveHinaiPoParams = (req) => {
+  const docNumber = String(req.params?.docNumber || req.query?.docno || req.query?.docNumber || '').trim();
+  const orgstructid = req.query?.orgstructid || req.query?.orgstructcode || null;
+  return { docNumber, orgstructid };
+};
+
+export const getHinaiPoDetail = async (req, res) => {
+  try {
+    if (!canReadDoc(req.user, 'WO')) {
+      return response.forbidden(res, 'User does not have access to this action');
+    }
+    const { docNumber, orgstructid } = resolveHinaiPoParams(req);
+    if (!docNumber) {
+      return response.badRequest(res, 'PO docNumber (or query param "docno") is required');
+    }
+
+    const po = await getOraclePoDetails(docNumber, orgstructid);
+    if (!po) {
+      return response.notFound(res, `HINAI PO "${docNumber}" not found`);
+    }
+
+    return response.success(res, 'HINAI PO details retrieved successfully', po);
+  } catch (error) {
+    return response.serverError(res, 'Failed to fetch HINAI PO details', error);
+  }
+};
+
+export const generateHinaiPoPdf = async (req, res) => {
+  try {
+    if (!canReadDoc(req.user, 'WO')) {
+      return response.forbidden(res, 'User does not have access to this action');
+    }
+    const { docNumber, orgstructid } = resolveHinaiPoParams(req);
+    if (!docNumber) {
+      return response.badRequest(res, 'PO docNumber (or query param "docno") is required');
+    }
+
+    const po = await getOraclePoDetails(docNumber, orgstructid);
+    if (!po) {
+      return response.notFound(res, `HINAI PO "${docNumber}" not found`);
+    }
+
+    return streamHinaiPoPdf(po, req.user, res);
+  } catch (error) {
+    if (!res.headersSent) {
+      return response.serverError(res, 'Failed to generate HINAI PO PDF', error);
+    }
   }
 };

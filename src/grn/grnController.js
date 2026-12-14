@@ -195,7 +195,9 @@ export const listGrns = async (req, res) => {
       return response.forbidden(res, 'User does not have access to GRNs');
     }
 
-    const { allowedSiteIds } = await resolveAllowedSites(req.user);
+    const { allowedSiteIds, sites: allowedSites } = await resolveAllowedSites(req.user, {
+      authHeader: req.headers.authorization || null
+    });
     if (allowedSiteIds.length === 0) {
       return response.success(res, 'GRNs retrieved successfully', []);
     }
@@ -239,13 +241,23 @@ export const listGrns = async (req, res) => {
 
     if (search && String(search).trim()) {
       const q = String(search).trim();
+      const qLower = q.toLowerCase();
+      const matchingSiteIds = allowedSites
+        .filter(
+          (s) =>
+            String(s.siteName || '').toLowerCase().includes(qLower) ||
+            String(s.siteCode || '').toLowerCase().includes(qLower) ||
+            String(s.siteHeader || '').toLowerCase().includes(qLower)
+        )
+        .map((s) => s.siteId);
       where.OR = [
         { grnNo: { contains: q, mode: 'insensitive' } },
         { invoiceNo: { contains: q, mode: 'insensitive' } },
         { status: { contains: q, mode: 'insensitive' } },
         { workOrder: { workOrderNo: { contains: q, mode: 'insensitive' } } },
         { workOrder: { vendorName: { contains: q, mode: 'insensitive' } } },
-        { workOrder: { store: { storeName: { contains: q, mode: 'insensitive' } } } }
+        { workOrder: { store: { storeName: { contains: q, mode: 'insensitive' } } } },
+        ...(matchingSiteIds.length > 0 ? [{ workOrder: { siteId: { in: matchingSiteIds } } }] : [])
       ];
     }
 
