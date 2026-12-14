@@ -281,12 +281,14 @@ export const resolveZydusUser = async (identifiers = [], { includePassword = fal
         u.full_name,
         u.email,
         u.mobile_number,
-        u.emp_dept,
+        COALESCE(d.his_dept_name, d2.his_dept_name, u.emp_dept) AS dept_name,
         u.his_dept,
         u.is_active,
         u.status
         ${includePassword ? ', u.password' : ''}
       FROM users u
+      LEFT JOIN his_dept d ON u.his_dept = d.id AND d.deleted_at IS NULL
+      LEFT JOIN his_dept d2 ON (d.id IS NULL AND CAST(u.emp_dept AS TEXT) = CAST(d2.his_dept_id AS TEXT) AND d2.deleted_at IS NULL)
       WHERE (
         u.id::text = ANY($1::text[])
         OR LOWER(COALESCE(u.username, '')) = ANY($2::text[])
@@ -344,7 +346,7 @@ export const resolveZydusUser = async (identifiers = [], { includePassword = fal
       name: u.full_name || u.username,
       email: u.email || null,
       mobileNo: u.mobile_number || null,
-      department: u.emp_dept ? String(u.emp_dept) : null,
+      department: u.dept_name ? String(u.dept_name) : null,
       departmentId: u.his_dept ? String(u.his_dept) : null,
       isSuperAdmin,
       isAdmin,

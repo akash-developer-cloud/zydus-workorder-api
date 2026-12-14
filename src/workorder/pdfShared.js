@@ -52,8 +52,10 @@ export const resolveHeaderImagePath = (site) => {
 
 export const drawHeaderBanner = (doc, headerImgPath) => {
   if (headerImgPath) {
-    doc.image(headerImgPath, LEFT_MARGIN, 18, { width: CONTENT_WIDTH });
-    return 108;
+    const img = doc.openImage(headerImgPath);
+    const scaledHeight = img?.width ? (img.height * CONTENT_WIDTH) / img.width : 110;
+    doc.image(img, LEFT_MARGIN, 18, { width: CONTENT_WIDTH });
+    return Math.ceil(18 + scaledHeight + 10);
   }
   return 28;
 };
