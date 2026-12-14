@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import jwt from 'jsonwebtoken';
 import app from '../src/app.js';
 import prisma from '../src/config/prisma.js';
+import { resolveZydusUser } from '../src/services/zydusAppService.js';
 import {
   calculateGrnItemAmount,
   calculateWorkOrderItem,
@@ -36,10 +37,8 @@ describe('Work Order & GRN Management API', () => {
       });
     });
 
-    superAdmin = await prisma.user.findFirst({
-      where: { isSuperAdmin: true, status: 'active' }
-    });
-    assert.ok(superAdmin, 'Seeded super admin user must exist');
+    superAdmin = await resolveZydusUser(['10000717', '12308014']);
+    assert.ok(superAdmin, 'Central ZydusApp SUPER_ADMIN user must exist');
 
     superAdminToken = jwt.sign(
       { id: superAdmin.id, username: superAdmin.username, isSuperAdmin: true },
@@ -47,27 +46,9 @@ describe('Work Order & GRN Management API', () => {
       { expiresIn: '1h' }
     );
 
-    restrictedUser = await prisma.user.upsert({
-      where: { username: 'test_wo_restricted_vad' },
-      update: { status: 'active', isSuperAdmin: false, rights: '1', canCancelApproved: false, canAccessGrn: true },
-      create: {
-        username: 'test_wo_restricted_vad',
-        email: 'restricted@zydus.test',
-        password: 'testpassword123',
-        name: 'Test Restricted Vadodara User',
-        isSuperAdmin: false,
-        status: 'active',
-        rights: '1',
-        canCancelApproved: false,
-        canAccessGrn: true
-      }
-    });
-
-    await prisma.privilegeSite.upsert({
-      where: { userId_siteId: { userId: restrictedUser.id, siteId: 4 } },
-      update: {},
-      create: { userId: restrictedUser.id, siteId: 4 }
-    });
+    // Non-admin WORKORDER user in zydusapp assigned ONLY to site_id = 2 (Ahmedabad)
+    restrictedUser = await resolveZydusUser(['10001340']);
+    assert.ok(restrictedUser, 'Central ZydusApp WORKORDER site-scoped user (10001340) must exist');
 
     restrictedToken = jwt.sign(
       { id: restrictedUser.id, username: restrictedUser.username, isSuperAdmin: false },
@@ -87,9 +68,6 @@ describe('Work Order & GRN Management API', () => {
       const woIds = [createdWoId, createdWoIdForCancel].filter(Boolean);
       if (woIds.length > 0) {
         await prisma.workOrder.deleteMany({ where: { id: { in: woIds } } });
-      }
-      if (restrictedUser?.id) {
-        await prisma.user.deleteMany({ where: { id: restrictedUser.id } });
       }
     } finally {
       if (server) {
@@ -152,7 +130,8 @@ describe('Work Order & GRN Management API', () => {
     });
     assert.strictEqual(resRestr.status, 200);
     const bodyRestr = await resRestr.json();
-    assert.ok(bodyRestr.data.some((s) => s.siteId === 4));
+    assert.ok(bodyRestr.data.some((s) => s.siteId === 2));
+    assert.ok(!bodyRestr.data.some((s) => s.siteId === 4), 'Restricted user must not see Vadodara site 4');
 
     const storesRes = await fetch(`${baseUrl}/masters/stores`, {
       headers: { Authorization: `Bearer ${superAdminToken}` }
@@ -180,13 +159,13 @@ describe('Work Order & GRN Management API', () => {
     const nextBody = await nextRes.json();
     assert.match(nextBody.data.workOrderNo, /^ZHHRPL\/AHM\/WO\/\d{2}-\d{2}\/ENG\/\d{3,}C$/);
 
-    // 3b. Restricted user attempting siteId=2 gets 403
+    // 3b. Restricted user (only siteId=2) attempting siteId=4 gets 403
     const formForbid = new FormData();
     formForbid.append(
       'payload',
       JSON.stringify({
         sub: 'Unauthorized Site Test',
-        siteId: 2,
+        siteId: 4,
         storeId: storeEng.id,
         vendorCode: 'VTEST1',
         vendorName: 'Test Vendor',
@@ -350,13 +329,11 @@ describe('Work Order & GRN Management API', () => {
     const tcBody = await tcRes.json();
     assert.ok(tcBody.data.some((t) => t.code === 'PAY'));
 
-    // 4f. Work Order Docs scoping
-    const docsRestr = await fetch(`${baseUrl}/work-order-docs`, {
+    // 4f. Work Order Docs scoping (restricted user requesting siteId=4 must get 403)
+    const docsRestr = await fetch(`${baseUrl}/work-order-docs?siteId=4`, {
       headers: { Authorization: `Bearer ${restrictedToken}` }
     });
-    assert.strictEqual(docsRestr.status, 200);
-    const docsRestrBody = await docsRestr.json();
-    assert.ok(!docsRestrBody.data.some((d) => d.id === createdWoAttachmentId));
+    assert.strictEqual(docsRestr.status, 403);
 
     // 4g. Approve WO
     const appRes = await fetch(`${baseUrl}/work-orders/${createdWoId}/approve`, {

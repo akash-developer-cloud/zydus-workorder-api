@@ -9,6 +9,18 @@ export const WO_EXCLUDED_CREATE_SITE_ID = 3; // Columbia Asia excluded from WO C
 export const WO_HINAI_DEFAULT_ORGSTRUCT_CODE = '2567859';
 export const WO_DEFAULT_RIGHTS = '1';
 
+export const WO_PERMISSIONS = {
+  CREATE: 'CREATE',
+  READ: 'READ',
+  UPDATE: 'UPDATE',
+  DELETE: 'DELETE',
+  WO: 'WO',
+  GRN: 'GRN',
+  APPROVE: 'WO_APPROVE',
+  CANCEL_APPROVED: 'WO_CANCEL_APPROVED',
+  REPORTS_READ: 'WO_REPORTS_READ'
+};
+
 export const WO_ALLOWED_TAX_RATES = new Set([0, 5, 12, 18, 28]);
 export const WO_ALLOWED_FREIGHT_TAX_RATES = new Set([0, 5, 12, 18]);
 
@@ -44,13 +56,13 @@ export const WO_UPLOAD_CONFIG = {
 };
 
 export const WO_ZYDUS_SITE_MATCH_RULES = [
-  { siteId: 2, headers: ['ZHAH'], codes: ['AHM'], nameIncludes: ['ahmedabad'] },
-  { siteId: 14, headers: ['ZHAN'], codes: ['AND', 'ANAND'], nameIncludes: ['anand'] },
-  { siteId: 4, headers: ['ZHVH'], codes: ['VAD'], nameIncludes: ['vadodara'] },
-  { siteId: 5, headers: ['ZHCH'], codes: ['ZCH', 'AHM/ZCH'], nameIncludes: ['cancer'] },
-  { siteId: 2567859, headers: ['ZHSH'], codes: ['ZSH'], nameIncludes: ['sitapur'] },
-  { siteId: 100, headers: ['ZHSU'], codes: ['ZHSU'], nameIncludes: ['surat'] },
-  { siteId: 3, headers: [], codes: ['AHM/CA'], nameIncludes: ['columbia'] }
+  { siteId: 2, mstId: 1, headers: ['ZHAH'], codes: ['AHM'], nameIncludes: ['ahmedabad'], headerImage: 'ZAH_header.png', siteCode: 'AHM', fallbackName: 'Zydus Hospital Ahmedabad' },
+  { siteId: 14, mstId: 2, headers: ['ZHAN'], codes: ['AND', 'ANAND'], nameIncludes: ['anand'], headerImage: 'ZAN_header.png', siteCode: 'AND', fallbackName: 'Zydus Hospital Anand' },
+  { siteId: 4, mstId: 3, headers: ['ZHVH'], codes: ['VAD'], nameIncludes: ['vadodara'], headerImage: 'ZVH_header.png', siteCode: 'VAD', fallbackName: 'Zydus Hospital Vadodara' },
+  { siteId: 2567859, mstId: 4, headers: ['ZHSH'], codes: ['ZSH'], nameIncludes: ['sitapur'], headerImage: 'ZSH_header.png', siteCode: 'ZSH', fallbackName: 'Zydus Hospital Sitapur' },
+  { siteId: 5, mstId: 5, headers: ['ZHCH'], codes: ['ZCH', 'AHM/ZCH'], nameIncludes: ['cancer'], headerImage: 'ZCH_header.png', siteCode: 'AHM/ZCH', fallbackName: 'Zydus Cancer Hospital' },
+  { siteId: 100, mstId: null, headers: ['ZHSU'], codes: ['ZHSU'], nameIncludes: ['surat'], headerImage: 'ZHSU_header.png', siteCode: 'ZHSU', fallbackName: 'SURAT HOSPITAL' },
+  { siteId: 3, mstId: null, headers: [], codes: ['AHM/CA'], nameIncludes: ['columbia'], headerImage: 'ZAH_header.png', siteCode: 'AHM/CA', fallbackName: 'Columbia Asia' }
 ];
 
 export const WO_DEFAULT_LEGAL_CLAUSES = {
@@ -71,6 +83,7 @@ export default {
   WO_EXCLUDED_CREATE_SITE_ID,
   WO_HINAI_DEFAULT_ORGSTRUCT_CODE,
   WO_DEFAULT_RIGHTS,
+  WO_PERMISSIONS,
   WO_ALLOWED_TAX_RATES,
   WO_ALLOWED_FREIGHT_TAX_RATES,
   WO_LEGACY_PRIVILEGED_CANCEL_USERNAMES,

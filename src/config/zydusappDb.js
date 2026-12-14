@@ -12,14 +12,16 @@ if (process.env.NODE_ENV === 'production') {
     connectionString: "postgresql://sampark:sampark@10.11.100.11:5432/samparkdb",
     max: 10,
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000
+    connectionTimeoutMillis: 5000,
+    allowExitOnIdle: true
   });
 } else {
   zydusappPool = new Pool({
     connectionString: "postgresql://postgres:123@localhost:5432/zydusapp?schema=public",
     max: 10,
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 5000
+    connectionTimeoutMillis: 5000,
+    allowExitOnIdle: true
   });
 }
 zydusappPool.on('error', (err) => {
@@ -90,7 +92,8 @@ export const getZydusAppSites = async () => {
         id, 
         site_id AS "siteId", 
         site_name AS "siteName", 
-        site_header AS "siteHeader"
+        site_header AS "siteHeader",
+        site_logo AS "siteLogo"
       FROM mst_sites
       WHERE status = true
       ORDER BY id ASC;
@@ -117,7 +120,8 @@ export const getZydusAppUserSites = async (identifier) => {
         s.id, 
         s.site_id AS "siteId", 
         s.site_name AS "siteName", 
-        s.site_header AS "siteHeader"
+        s.site_header AS "siteHeader",
+        s.site_logo AS "siteLogo"
       FROM user_sites us
       JOIN mst_sites s ON us.site_id = s.id
       JOIN users u ON us.user_id = u.id
@@ -136,7 +140,8 @@ export const getZydusAppUserSites = async (identifier) => {
         s.id, 
         s.site_id AS "siteId", 
         s.site_name AS "siteName", 
-        s.site_header AS "siteHeader"
+        s.site_header AS "siteHeader",
+        s.site_logo AS "siteLogo"
       FROM users u
       JOIN mst_sites s ON u.emp_site_id = s.id
       WHERE (u.username ILIKE $1 OR u.emp_id ILIKE $1 OR CAST(u.id AS TEXT) = $1)

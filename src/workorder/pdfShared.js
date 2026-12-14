@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { formatPdfDateTime } from './workOrderUtils.js';
-import { WO_PDF_DEFAULTS } from '../config/workOrderConfig.js';
+import { WO_PDF_DEFAULTS, WO_ZYDUS_SITE_MATCH_RULES } from '../config/workOrderConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,8 +14,36 @@ export const CONTENT_WIDTH = 539; // 595.28 - 56
 export const FOOTER_TOP_Y = 748;
 export const PAGE_CONTENT_BOTTOM = 732;
 
+const resolveBannerFilename = (site) => {
+  if (site?.headerImage) return site.headerImage;
+  const header = String(site?.siteHeader || '').toUpperCase().trim();
+  const code = String(site?.siteCode || '').toUpperCase().trim();
+  const name = String(site?.siteName || '').toLowerCase().trim();
+  const mstId = site?.mstId !== null && site?.mstId !== undefined ? Number(site.mstId) : null;
+  const siteId = site?.siteId !== null && site?.siteId !== undefined ? Number(site.siteId) : null;
+
+  for (const rule of WO_ZYDUS_SITE_MATCH_RULES) {
+    if (
+      (mstId !== null && rule.mstId === mstId) ||
+      (siteId !== null && rule.siteId === siteId) ||
+      (header && rule.headers.includes(header)) ||
+      (code && rule.codes.includes(code)) ||
+      (name && rule.nameIncludes.some((part) => name.includes(part)))
+    ) {
+      return rule.headerImage || WO_PDF_DEFAULTS.headerImage;
+    }
+  }
+
+  if (site?.siteLogo) {
+    const logoBase = path.basename(site.siteLogo);
+    if (fs.existsSync(path.join(IMAGES_DIR, logoBase))) return logoBase;
+  }
+
+  return WO_PDF_DEFAULTS.headerImage;
+};
+
 export const resolveHeaderImagePath = (site) => {
-  const filename = site?.headerImage || WO_PDF_DEFAULTS.headerImage;
+  const filename = resolveBannerFilename(site);
   const candidate = path.join(IMAGES_DIR, path.basename(filename));
   if (fs.existsSync(candidate)) return candidate;
   const fallback = path.join(IMAGES_DIR, WO_PDF_DEFAULTS.headerImage);

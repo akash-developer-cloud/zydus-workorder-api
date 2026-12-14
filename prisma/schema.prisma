@@ -7,37 +7,6 @@ generator client {
   provider = "prisma-client-js"
 }
 
-model User {
-  id                  String   @id @default(uuid())
-  username            String   @unique
-  email               String?
-  password            String
-  name                String
-  isSuperAdmin        Boolean  @default(false) @map("is_super_admin")
-  status              String   @default("active")
-  empCode             String?  @map("emp_code")
-  department          String?
-  departmentId        String?  @map("department_id")
-  mobileNo            String?  @map("mobile_no")
-  rights              String   @default("1")
-  canCancelApproved   Boolean  @default(false) @map("can_cancel_approved")
-  canAccessGrn        Boolean  @default(true) @map("can_access_grn")
-  createdAt           DateTime @default(now()) @map("created_at")
-  updatedAt           DateTime @updatedAt @map("updated_at")
-
-  privilegeSites      PrivilegeSite[]
-  createdWorkOrders   WorkOrder[] @relation("WoCreatedBy")
-  updatedWorkOrders   WorkOrder[] @relation("WoUpdatedBy")
-  approvedWorkOrders  WorkOrder[] @relation("WoApprovedBy")
-  cancelledWorkOrders WorkOrder[] @relation("WoCancelBy")
-  createdGrns         Grn[]       @relation("GrnCreatedBy")
-  updatedGrns         Grn[]       @relation("GrnUpdatedBy")
-  approvedGrns        Grn[]       @relation("GrnApprovedBy")
-  cancelledGrns       Grn[]       @relation("GrnCancelBy")
-
-  @@map("users")
-}
-
 model Store {
   id         Int         @id @default(autoincrement())
   storeCode  String      @unique @map("store_code")
@@ -51,33 +20,15 @@ model Store {
 }
 
 model Site {
-  id              Int                   @id @default(autoincrement())
-  siteId          Int                   @unique @map("site_id")
-  siteName        String                @map("site_name")
-  siteCode        String                @map("site_code")
-  headerImage     String?               @map("header_image")
+  siteId          Int                   @id @map("site_id")
+  mstId           Int?                  @unique @map("mst_id")
   billingAddress  String?               @map("billing_address")
   signatoryName   String?               @map("signatory_name")
-  status          String                @default("Active")
-  privilegeSites  PrivilegeSite[]
   workOrders      WorkOrder[]
   woAttachments   WorkOrderAttachment[]
   grnAttachments  GrnAttachment[]
 
   @@map("site")
-}
-
-model PrivilegeSite {
-  id      Int      @id @default(autoincrement())
-  userId  String   @map("login_id")
-  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  siteId  Int      @map("site_id")
-  site    Site     @relation(fields: [siteId], references: [siteId], onDelete: Cascade)
-  created DateTime @default(now())
-
-  @@unique([userId, siteId])
-  @@index([siteId])
-  @@map("privilege_site")
 }
 
 model WorkOrder {
@@ -102,14 +53,10 @@ model WorkOrder {
   state          String?
   contactPerson  String?               @map("contact_person")
   createdById    String                @map("created_by_id")
-  createdBy      User                  @relation("WoCreatedBy", fields: [createdById], references: [id])
   updatedById    String?               @map("updated_by_id")
-  updatedBy      User?                 @relation("WoUpdatedBy", fields: [updatedById], references: [id])
   approvedById   String?               @map("approved_by_id")
-  approvedBy     User?                 @relation("WoApprovedBy", fields: [approvedById], references: [id])
   approvedDate   DateTime?             @map("approved_date")
   cancelById     String?               @map("cancel_by_id")
-  cancelBy       User?                 @relation("WoCancelBy", fields: [cancelById], references: [id])
   cancelDate     DateTime?             @map("cancel_date")
   workOrderAmt   Decimal               @default(0) @db.Decimal(14, 2) @map("work_order_amt")
   status         String                @default("Pending")
@@ -209,14 +156,10 @@ model Grn {
   freightDescription String?         @map("freight_description")
   netGrnAmt          Decimal         @default(0) @db.Decimal(20, 2) @map("net_grn_amt")
   createdById        String          @map("created_by")
-  createdBy          User            @relation("GrnCreatedBy", fields: [createdById], references: [id])
   updatedById        String?         @map("updated_by")
-  updatedBy          User?           @relation("GrnUpdatedBy", fields: [updatedById], references: [id])
   approvedById       String?         @map("approved_by")
-  approvedBy         User?           @relation("GrnApprovedBy", fields: [approvedById], references: [id])
   approveDate        DateTime?       @map("approve_date")
   cancelById         String?         @map("cancel_by")
-  cancelBy           User?           @relation("GrnCancelBy", fields: [cancelById], references: [id])
   cancelDate         DateTime?       @map("cancel_date")
   status             String          @default("Pending")
   remarks            String?

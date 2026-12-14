@@ -12,6 +12,7 @@
     "prisma:push": "npx prisma db push",
     "prisma:migrate": "npx prisma migrate dev",
     "prisma:seed": "node prisma/seed.js",
+    "migrate:php": "node migration/migrate_php_to_postgres.js",
     "setup": "npm install && npx prisma generate && npx prisma db push && node prisma/seed.js"
   },
   "dependencies": {
@@ -24,6 +25,7 @@
     "express": "^4.21.1",
     "jsonwebtoken": "^9.0.2",
     "multer": "^1.4.5-lts.1",
+    "mysql2": "^3.11.5",
     "oracledb": "^26.0.0",
     "pdfkit": "^0.20.2",
     "pg": "^8.23.1"

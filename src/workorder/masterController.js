@@ -5,7 +5,7 @@ import {
   getOracleVendorsList,
   getOraclePoDocNumbersByDate
 } from '../services/oracleQueryService.js';
-import { resolveAllowedSites, hasWoRights } from './siteAccess.js';
+import { resolveAllowedSites, canReadDoc } from './siteAccess.js';
 import { DEFAULT_LEGAL_CLAUSES, parseDateOnly } from './workOrderUtils.js';
 import { WO_HINAI_DEFAULT_ORGSTRUCT_CODE } from '../config/workOrderConfig.js';
 
@@ -83,7 +83,7 @@ export const getDefaultClauses = async (req, res) => {
 
 export const getHinaiPosByDate = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'WO')) {
       return response.forbidden(res, 'User does not have access to this action');
     }
     const { date, orgstructcode = WO_HINAI_DEFAULT_ORGSTRUCT_CODE } = req.query;

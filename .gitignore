@@ -1,8 +1,7 @@
 node_modules/
 .env
 uploads/
+migration/
 *.log
 dist/
 coverage/
-package-lock.json
-requirement.md

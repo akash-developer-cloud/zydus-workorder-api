@@ -2,74 +2,57 @@ import https from 'https';
 import axios from 'axios';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import prisma from '../config/prisma.js';
 import response from '../utils/response.js';
 import {
+  ZYDUS_MODULE_KEY,
   fetchZydusUserModuleSites,
-  fetchZydusUserPermissions,
-  provisionUserFromZydusApp
+  resolveZydusUser
 } from '../services/zydusAppService.js';
 import {
-  WO_DEFAULT_RIGHTS
-} from '../config/workOrderConfig.js';
-import {
+  canApproveDoc,
   canCancelApprovedDoc,
-  hasGrnAccess
+  canCancelPendingDoc,
+  canCreateDoc,
+  canDeleteDoc,
+  canReadReports,
+  canUpdateDoc,
+  hasGrnAccess,
+  hasWoRights
 } from '../workorder/siteAccess.js';
 
-// HTTPS Agent for HINAI SSL certificates
 const httpsAgent = new https.Agent({
   rejectUnauthorized: false
 });
 
-/**
- * Helper to build user session payload and issue JWT token
- */
 const issueUserSession = async (res, user) => {
-  // Fetch module permissions assigned to user in ZydusApp
-  const rawPermissions = await fetchZydusUserPermissions(user);
-  const userPermissions = [
-    ...new Set(
-      (Array.isArray(rawPermissions) ? rawPermissions : [])
-        .map((p) => String(p || '').trim().toUpperCase())
-        .filter(Boolean)
-    )
-  ];
-  const isSuperAdmin = Boolean(user.isSuperAdmin || userPermissions.includes('SUPER_ADMIN'));
-  const effectiveUser = {
-    ...user,
-    isSuperAdmin,
-    rights: user.rights || WO_DEFAULT_RIGHTS,
-    permissions: userPermissions
-  };
-
-  // Fetch assigned site rights for user specifically for this module
-  let userSitesList = await fetchZydusUserModuleSites(effectiveUser);
+  let userSitesList = await fetchZydusUserModuleSites(user);
   if (!userSitesList) userSitesList = [];
 
-  // Prioritize 'AHM' site as default site for multi-site users
   userSitesList.sort((a, b) => {
     if (a.siteCode === 'AHM') return -1;
     if (b.siteCode === 'AHM') return 1;
     return 0;
   });
 
-  const defaultSite = userSitesList.length > 0 ? {
-    id: userSitesList[0].id,
-    siteCode: userSitesList[0].siteCode,
-    siteName: userSitesList[0].siteName
-  } : null;
+  const defaultSite = userSitesList.length > 0
+    ? {
+        id: userSitesList[0].id,
+        siteCode: userSitesList[0].siteCode,
+        siteName: userSitesList[0].siteName
+      }
+    : null;
 
   const token = jwt.sign(
     {
       id: user.id,
       username: user.username,
-      isSuperAdmin,
+      empCode: user.empCode,
+      isSuperAdmin: user.isSuperAdmin,
       siteId: defaultSite?.id,
       siteCode: defaultSite?.siteCode
     },
-    process.env.JWT_SECRET || 'zydus_gatepass_secret_jwt_key_2026',
-    { expiresIn: '24h' }
+    process.env.JWT_SECRET || 'f8e58beca9b6aee6f4e2efa97a3880856d87da7bb1a98d25db1fdc89645dc2da',
+    { expiresIn: process.env.JWT_EXPIRES_IN || '12h' }
   );
 
   const userProfile = {
@@ -77,14 +60,22 @@ const issueUserSession = async (res, user) => {
     username: user.username,
     email: user.email,
     name: user.name,
-    isSuperAdmin,
+    isSuperAdmin: user.isSuperAdmin,
     empCode: user.empCode || null,
     department: user.department || null,
     mobileNo: user.mobileNo || null,
-    rights: effectiveUser.rights,
-    canCancelApproved: canCancelApprovedDoc(effectiveUser),
-    canAccessGrn: hasGrnAccess(effectiveUser),
-    permissions: userPermissions,
+    hasWoRights: hasWoRights(user),
+    canAccessGrn: hasGrnAccess(user),
+    canCreateWo: canCreateDoc(user, 'WO'),
+    canCreateGrn: canCreateDoc(user, 'GRN'),
+    canUpdateWo: canUpdateDoc(user, 'WO'),
+    canUpdateGrn: canUpdateDoc(user, 'GRN'),
+    canDelete: canDeleteDoc(user, 'WO') || canDeleteDoc(user, 'GRN'),
+    canApprove: canApproveDoc(user),
+    canCancelPending: canCancelPendingDoc(user, 'WO') || canCancelPendingDoc(user, 'GRN'),
+    canCancelApproved: canCancelApprovedDoc(user),
+    canReadReports: canReadReports(user),
+    permissions: user.permissions,
     defaultSite,
     sites: userSitesList
   };
@@ -98,55 +89,57 @@ const issueUserSession = async (res, user) => {
 export const login = async (req, res) => {
   try {
     const { username, password } = req.body;
-
     if (!username || !password) {
       return response.badRequest(res, 'Username and password are required');
     }
 
     const sanitizedUsername = username.trim();
 
-    // 1. ROUTE 1: SUPER ADMIN LOGIN (Bypasses HINAI, authenticates via local password)
-    const superAdminUser = await prisma.user.findFirst({
-      where: {
-        username: { equals: sanitizedUsername, mode: 'insensitive' },
-        isSuperAdmin: true
-      }
-    });
-
-    if (superAdminUser) {
-      const isMatch = await bcrypt.compare(password, superAdminUser.password);
+    // 1. Check ZydusApp central user first (SUPER_ADMIN authenticates locally against ZydusApp password hash)
+    const centralCandidate = await resolveZydusUser([sanitizedUsername], { includePassword: true });
+    if (centralCandidate?.isSuperAdmin && centralCandidate.passwordHash) {
+      const isMatch = await bcrypt.compare(password, centralCandidate.passwordHash);
       if (!isMatch) {
         return response.unauthorized(res, 'Invalid credentials');
       }
-
-      if (superAdminUser.status !== 'active') {
+      if (centralCandidate.status !== 'active') {
         return response.forbidden(res, 'Account is deactivated');
       }
-
-      return await issueUserSession(res, superAdminUser);
+      const { passwordHash, ...safeUser } = centralCandidate;
+      return await issueUserSession(res, safeUser);
     }
 
-    // 2. ROUTE 2: ALL OTHER USERS (Authenticate with HINAI API as used in zydus-api)
-    const himsCredentialUrl = process.env.HIMS_CREATE_CREDENTIAL_URL || 'https://hims.zhhrpl.in/live/portal/createUserCredential';
+    // 2. Authenticate with HINAI API
+    const himsCredentialUrl =
+      process.env.HIMS_CREATE_CREDENTIAL_URL || 'https://hims.zhhrpl.in/live/portal/createUserCredential';
     const params = new URLSearchParams();
     params.append('userName', sanitizedUsername);
     params.append('password', password);
 
     let himsData = null;
     try {
-      const himsResponse = await axios.post(
-        himsCredentialUrl,
-        params,
-        {
-          httpsAgent,
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded'
-          },
-          timeout: 10000
-        }
-      );
+      const himsResponse = await axios.post(himsCredentialUrl, params, {
+        httpsAgent,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        timeout: 10000
+      });
       himsData = himsResponse.data;
     } catch (himsError) {
+      // Optional local fallback if ZydusApp user has local bcrypt password in dev
+      if (centralCandidate?.passwordHash && (await bcrypt.compare(password, centralCandidate.passwordHash))) {
+        if (centralCandidate.status !== 'active') {
+          return response.forbidden(res, 'Account is deactivated');
+        }
+        if (!centralCandidate.hasModuleAccess) {
+          return response.forbidden(
+            res,
+            `Access denied: You have not been assigned ${ZYDUS_MODULE_KEY} permissions in ZydusApp.`
+          );
+        }
+        const { passwordHash, ...safeUser } = centralCandidate;
+        return await issueUserSession(res, safeUser);
+      }
+
       console.error('[HINAI Login Error]:', himsError.response?.data || himsError.message);
       return response.unauthorized(res, 'Invalid credentials');
     }
@@ -155,48 +148,22 @@ export const login = async (req, res) => {
       return response.unauthorized(res, 'Invalid credentials');
     }
 
-    // 3. HINAI Authenticated: Resolve username / employee ID from HIMS response
     const resolvedLoginId = himsData?.loginId || himsData?.userName || sanitizedUsername;
     const resolvedEmpCode = himsData?.empCode || himsData?.empId || himsData?.employeeId || null;
 
-    // 4. Verify user exists or auto-provision if rights assigned in ZydusApp
-    let user = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { username: { equals: String(resolvedLoginId).trim(), mode: 'insensitive' } },
-          { username: { equals: sanitizedUsername, mode: 'insensitive' } },
-          ...(resolvedEmpCode ? [{ empCode: { equals: String(resolvedEmpCode).trim(), mode: 'insensitive' } }] : []),
-          { empCode: { equals: sanitizedUsername, mode: 'insensitive' } }
-        ]
-      }
-    });
-
-    if (!user) {
-      // Auto-provision from ZydusApp if user was assigned module rights in ZydusApp
-      user = await provisionUserFromZydusApp([resolvedLoginId, resolvedEmpCode, sanitizedUsername]);
-    }
-
-    if (!user) {
+    const zydusUser = await resolveZydusUser([resolvedLoginId, resolvedEmpCode, sanitizedUsername]);
+    if (!zydusUser || !zydusUser.hasModuleAccess) {
       return response.forbidden(
         res,
-        'Access denied: You have not been assigned permissions in Material Gate Pass. Please contact Administrator to assign permissions in ZydusApp.'
+        `Access denied: You have not been assigned ${ZYDUS_MODULE_KEY} permissions in ZydusApp.`
       );
     }
 
-    if (user.status !== 'active') {
+    if (zydusUser.status !== 'active') {
       return response.forbidden(res, 'Account is deactivated');
     }
 
-    // Sync local password hash for offline/fallback caching
-    try {
-      const newHashed = await bcrypt.hash(password, 10);
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { password: newHashed, updatedAt: new Date() }
-      });
-    } catch (syncErr) {}
-
-    return await issueUserSession(res, user);
+    return await issueUserSession(res, zydusUser);
   } catch (error) {
     return response.serverError(res, 'Internal server error', error);
   }

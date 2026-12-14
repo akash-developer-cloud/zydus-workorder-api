@@ -1,8 +1,34 @@
 import jwt from 'jsonwebtoken';
 import pg from 'pg';
-import bcrypt from 'bcryptjs';
-import prisma from '../config/prisma.js';
 import { getZydusAppSites, getZydusAppUserSites } from '../config/zydusappDb.js';
+import { WO_PERMISSIONS } from '../config/workOrderConfig.js';
+
+const ALL_WORKORDER_PERMISSIONS = [
+  'SUPER_ADMIN',
+  'ADMIN',
+  'ALL',
+  WO_PERMISSIONS.CREATE,
+  WO_PERMISSIONS.READ,
+  WO_PERMISSIONS.UPDATE,
+  WO_PERMISSIONS.DELETE,
+  WO_PERMISSIONS.WO,
+  WO_PERMISSIONS.GRN,
+  WO_PERMISSIONS.APPROVE,
+  WO_PERMISSIONS.CANCEL_APPROVED,
+  WO_PERMISSIONS.REPORTS_READ
+];
+
+const ADMIN_DEFAULT_WORKORDER_PERMISSIONS = [
+  'ADMIN',
+  WO_PERMISSIONS.CREATE,
+  WO_PERMISSIONS.READ,
+  WO_PERMISSIONS.UPDATE,
+  WO_PERMISSIONS.DELETE,
+  WO_PERMISSIONS.WO,
+  WO_PERMISSIONS.GRN,
+  WO_PERMISSIONS.APPROVE,
+  WO_PERMISSIONS.REPORTS_READ
+];
 
 const { Pool } = pg;
 const zydusPool = new Pool({
@@ -10,20 +36,15 @@ const zydusPool = new Pool({
     process.env.ZYDUSAPP_DATABASE_URL ||
     (process.env.NODE_ENV === 'production'
       ? 'postgresql://sampark:sampark@10.11.100.11:5432/samparkdb'
-      : 'postgresql://postgres:123@localhost:5432/zydusapp')
+      : 'postgresql://postgres:123@localhost:5432/zydusapp'),
+  allowExitOnIdle: true
 });
 
 const getZydusApiBaseUrl = () => {
   return process.env.ZYDUS_API_URL || 'http://localhost:8000/sampark-api';
 };
 
-const getModuleKeys = () => {
-  const raw = process.env.ZYDUS_MODULE_KEYS || 'WORKORDER,SCM,MATERIAL_GRN_GATEPASS';
-  return raw
-    .split(',')
-    .map((k) => k.trim().toUpperCase())
-    .filter(Boolean);
-};
+export const ZYDUS_MODULE_KEY = (process.env.ZYDUS_MODULE_KEYS || 'WORKORDER').split(',')[0].trim().toUpperCase() || 'WORKORDER';
 
 const getSystemToken = () => {
   const secret = process.env.JWT_SECRET || 'f8e58beca9b6aee6f4e2efa97a3880856d87da7bb1a98d25db1fdc89645dc2da';
@@ -63,85 +84,12 @@ export const fetchZydusSitesFromApi = async (token = null) => {
       }
     });
 
-    if (!res.ok) {
-      console.warn(`[fetchZydusSitesFromApi] HTTP ${res.status}: ${res.statusText}`);
-      return [];
-    }
-
+    if (!res.ok) return [];
     const data = await res.json();
-    if (data && data.status && Array.isArray(data.data)) {
-      return data.data;
-    }
-    return [];
+    return data && data.status && Array.isArray(data.data) ? data.data : [];
   } catch (error) {
     console.error('[fetchZydusSitesFromApi] Error connecting to ZydusApp API:', error.message);
     return [];
-  }
-};
-
-export const fetchZydusUserProfileFromApi = async (token = null) => {
-  try {
-    if (!token) return null;
-    const baseUrl = getZydusApiBaseUrl();
-    const authHeader = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
-
-    const res = await fetch(`${baseUrl}/api/user/profile`, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: authHeader
-      }
-    });
-
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data && data.status && data.data ? data.data : null;
-  } catch (error) {
-    console.error('[fetchZydusUserProfileFromApi] Error:', error.message);
-    return null;
-  }
-};
-
-export const fetchZydusUsersFromApi = async ({ search = '', page = 1, limit = 20, token = null } = {}) => {
-  try {
-    const baseUrl = getZydusApiBaseUrl();
-    const activeToken = token
-      ? (token.startsWith('Bearer ') ? token : `Bearer ${token}`)
-      : `Bearer ${getSystemToken()}`;
-
-    const queryParams = new URLSearchParams({
-      page: String(page || 1),
-      limit: String(limit || 20)
-    });
-    if (search && search.trim()) {
-      queryParams.append('search', search.trim());
-    }
-
-    const res = await fetch(`${baseUrl}/api/user/list?${queryParams.toString()}`, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: activeToken
-      }
-    });
-
-    if (!res.ok) return { total: 0, users: [] };
-
-    const data = await res.json();
-    if (data && data.status) {
-      const userList = data.data?.data || (Array.isArray(data.data) ? data.data : []);
-      const total = data.data?.total || data.total || userList.length;
-      return {
-        total,
-        page: data.data?.page || page,
-        limit: data.data?.limit || limit,
-        users: userList
-      };
-    }
-    return { total: 0, users: [] };
-  } catch (error) {
-    console.error('[fetchZydusUsersFromApi] Error:', error.message);
-    return { total: 0, users: [] };
   }
 };
 
@@ -152,16 +100,22 @@ export const syncZydusSitesToLocal = (zydusSites = []) => {
     const rawHeader = s.site_header || s.siteHeader || s.header || '';
     const rawName = s.site_name || s.siteName || s.name || '';
     const siteCode = s.site_code || s.siteCode || mapZydusHeaderToSiteCode(rawHeader, rawName);
-    const zydusSiteId = s.id || s.site_id || s.siteId;
-    const hisSiteId = s.site_id || s.siteId || null;
+    const rawMstId = s.mstId ?? s.id;
+    const mstId = Number.isFinite(Number(rawMstId)) ? Number(rawMstId) : null;
+    const rawSiteId = s.hisSiteId ?? s.site_id ?? s.siteId ?? mstId;
+    const siteId = Number.isFinite(Number(rawSiteId)) ? Number(rawSiteId) : null;
+    const siteLogo = s.site_logo || s.siteLogo || null;
 
     syncedList.push({
-      id: String(zydusSiteId),
+      id: String(mstId ?? siteId),
+      mstId,
+      siteId,
       siteCode,
       siteName: rawName || siteCode,
       siteHeader: rawHeader || siteCode,
-      zydusSiteId: Number(zydusSiteId),
-      hisSiteId: hisSiteId ? Number(hisSiteId) : null
+      siteLogo,
+      zydusSiteId: mstId,
+      hisSiteId: siteId
     });
   }
 
@@ -174,6 +128,33 @@ export const syncZydusSitesToLocal = (zydusSites = []) => {
   return syncedList;
 };
 
+let cachedCentralSites = { data: [], expiresAt: 0 };
+
+/**
+ * Fetch central sites catalog from ZydusApp (mst_sites / API) with short-lived cache.
+ */
+export const fetchZydusSitesCatalog = async (token = null, { forceRefresh = false } = {}) => {
+  const now = Date.now();
+  if (!forceRefresh && cachedCentralSites.data.length > 0 && cachedCentralSites.expiresAt > now) {
+    return cachedCentralSites.data;
+  }
+
+  let rows = await getZydusAppSites().catch(() => []);
+  if (!Array.isArray(rows) || rows.length === 0) {
+    rows = await fetchZydusSitesFromApi(token).catch(() => []);
+  }
+
+  const normalized = syncZydusSitesToLocal(rows || []);
+  if (normalized.length > 0) {
+    cachedCentralSites = { data: normalized, expiresAt: now + 15000 };
+  }
+  return normalized;
+};
+
+/**
+ * Fetch sites assigned to user in ZydusApp strictly for module_key = WORKORDER.
+ * SUPER_ADMIN gets all active sites from ZydusApp.
+ */
 export const fetchZydusUserModuleSites = async (user, token = null) => {
   if (!user) return [];
 
@@ -186,27 +167,32 @@ export const fetchZydusUserModuleSites = async (user, token = null) => {
     return syncZydusSitesToLocal(dbSites);
   }
 
-  const identifier = String(user.empCode || user.username || user.loginId || user.id || '').trim();
+  const identifier = String(user.empCode || user.username || user.id || '').trim();
   if (!identifier) return [];
 
   try {
-    const moduleKeys = getModuleKeys();
     const query = `
-      SELECT DISTINCT s.id, s.site_id, s.site_name, s.site_header
+      SELECT DISTINCT s.id, s.site_id, s.site_name, s.site_header, s.site_logo
       FROM user_module_permissions ump
       JOIN modules m ON ump.module_id = m.id
       JOIN mst_sites s ON ump.site_id = s.id
       JOIN users u ON ump.user_id = u.id
-      WHERE (u.emp_id = $1 OR u.username = $1 OR u.id::text = $1)
-        AND UPPER(m.module_key) = ANY($2::text[])
+      WHERE (LOWER(u.emp_id) = LOWER($1) OR LOWER(u.username) = LOWER($1) OR u.id::text = $1)
+        AND UPPER(m.module_key) = $2
       ORDER BY s.site_name ASC
     `;
-    const result = await zydusPool.query(query, [identifier, moduleKeys]);
+    const result = await zydusPool.query(query, [identifier, ZYDUS_MODULE_KEY]);
     if (result.rows && result.rows.length > 0) {
       return syncZydusSitesToLocal(result.rows);
     }
   } catch (dbErr) {
     console.error('[fetchZydusUserModuleSites] ZydusApp DB query error:', dbErr.message);
+  }
+
+  // Fallback for users with global ADMIN role if no explicit row per site was attached
+  if (Array.isArray(user.permissions) && user.permissions.includes('ADMIN')) {
+    const allSites = await getZydusAppSites().catch(() => []);
+    return syncZydusSitesToLocal(allSites);
   }
 
   try {
@@ -221,93 +207,63 @@ export const fetchZydusUserModuleSites = async (user, token = null) => {
   return [];
 };
 
-export const fetchZydusModuleAssignedUsers = async () => {
-  try {
-    const moduleKeys = getModuleKeys();
-    const query = `
-      SELECT DISTINCT
-        u.id as zydus_user_id,
-        u.emp_id,
-        u.username,
-        u.full_name,
-        u.email,
-        u.mobile_number,
-        u.emp_dept,
-        u.his_dept
-      FROM user_module_permissions ump
-      JOIN modules m ON ump.module_id = m.id
-      JOIN users u ON ump.user_id = u.id
-      WHERE UPPER(m.module_key) = ANY($1::text[])
-      ORDER BY u.full_name ASC
-    `;
-    const res = await zydusPool.query(query, [moduleKeys]);
-    return res.rows || [];
-  } catch (err) {
-    console.error('[fetchZydusModuleAssignedUsers] Error:', err);
-    return [];
-  }
-};
-
+/**
+ * Fetch permission names assigned to a user in ZydusApp for module WORKORDER.
+ */
 export const fetchZydusUserPermissions = async (user) => {
-  if (!user) return ['WO', 'GRN'];
+  if (!user) return [];
 
   if (user.isSuperAdmin) {
-    return ['SUPER_ADMIN', 'ALL', 'WO', 'GRN', 'CREATE', 'UPDATE', 'DELETE', 'READ'];
+    return ALL_WORKORDER_PERMISSIONS;
   }
 
-  const identifier = String(user.empCode || user.username || user.loginId || user.id || '').trim();
-  if (!identifier) return ['WO', 'GRN'];
+  const identifier = String(user.empCode || user.username || user.id || '').trim();
+  if (!identifier) return [];
 
   try {
-    const moduleKeys = getModuleKeys();
     const query = `
-      SELECT DISTINCT p.permission_name
+      SELECT DISTINCT UPPER(p.permission_name) AS permission_name
       FROM user_module_permissions ump
       JOIN modules m ON ump.module_id = m.id
       JOIN users u ON ump.user_id = u.id
-      LEFT JOIN permissions p ON ump.permission_id = p.id
-      WHERE (u.emp_id = $1 OR u.username = $1 OR u.id::text = $1)
-        AND UPPER(m.module_key) = ANY($2::text[])
+      JOIN permissions p ON ump.permission_id = p.id
+      WHERE (LOWER(u.emp_id) = LOWER($1) OR LOWER(u.username) = LOWER($1) OR u.id::text = $1)
+        AND UPPER(m.module_key) = $2
     `;
-    const result = await zydusPool.query(query, [identifier, moduleKeys]);
-    if (result.rows && result.rows.length > 0) {
-      const perms = [
-        ...new Set(
-          result.rows
-            .map((r) => String(r.permission_name || '').trim().toUpperCase())
-            .filter(Boolean)
-        )
-      ];
-      return perms.length > 0 ? perms : ['WO', 'GRN'];
-    }
+    const result = await zydusPool.query(query, [identifier, ZYDUS_MODULE_KEY]);
+    const perms = (result.rows || [])
+      .map((r) => String(r.permission_name || '').trim().toUpperCase())
+      .filter(Boolean);
 
-    // Check if central auth grants SUPER_ADMIN / ADMIN via user_roles
     const roleQuery = `
       SELECT DISTINCT UPPER(r.name) AS role_name
       FROM users u
       JOIN user_roles ur ON ur.user_id = u.id
       JOIN roles r ON ur.role_id = r.id
-      WHERE (u.emp_id = $1 OR u.username = $1 OR u.id::text = $1)
-        AND UPPER(r.name) IN ('SUPER_ADMIN', 'ADMIN')
+      WHERE (LOWER(u.emp_id) = LOWER($1) OR LOWER(u.username) = LOWER($1) OR u.id::text = $1)
+        AND (r.deleted_at IS NULL)
     `;
     const roleRes = await zydusPool.query(roleQuery, [identifier]);
-    if (roleRes.rows && roleRes.rows.length > 0) {
-      const roleNames = roleRes.rows.map((r) => r.role_name);
-      if (roleNames.includes('SUPER_ADMIN')) {
-        return ['SUPER_ADMIN', 'ALL', 'WO', 'GRN', 'CREATE', 'UPDATE', 'DELETE', 'READ'];
-      }
-      if (roleNames.includes('ADMIN')) {
-        return ['ADMIN', 'WO', 'GRN', 'CREATE', 'UPDATE', 'DELETE', 'READ'];
-      }
+    const roleNames = (roleRes.rows || []).map((r) => r.role_name).filter(Boolean);
+
+    if (roleNames.includes('SUPER_ADMIN')) {
+      return ALL_WORKORDER_PERMISSIONS;
     }
+    if (roleNames.includes('ADMIN')) {
+      return [...new Set([...perms, ...ADMIN_DEFAULT_WORKORDER_PERMISSIONS])];
+    }
+
+    return [...new Set(perms)];
   } catch (err) {
     console.error('[fetchZydusUserPermissions] Error:', err.message);
+    return [];
   }
-
-  return ['WO', 'GRN'];
 };
 
-export const verifyAndFetchZydusModuleUser = async (identifiers = []) => {
+/**
+ * Resolve user directly from centralized ZydusApp DB (no local users table).
+ */
+export const resolveZydusUser = async (identifiers = [], { includePassword = false } = {}) => {
   try {
     const candidateList = (Array.isArray(identifiers) ? identifiers : [identifiers])
       .map((c) => String(c || '').trim())
@@ -315,126 +271,133 @@ export const verifyAndFetchZydusModuleUser = async (identifiers = []) => {
 
     if (candidateList.length === 0) return null;
 
-    const moduleKeys = getModuleKeys();
-    const modQuery = `
-      SELECT DISTINCT
-        u.id as zydus_user_id,
-        u.emp_id,
+    const lowerCandidates = candidateList.map((c) => c.toLowerCase());
+
+    const userQuery = `
+      SELECT
+        u.id::text AS id,
         u.username,
+        u.emp_id,
         u.full_name,
         u.email,
+        u.mobile_number,
         u.emp_dept,
+        u.his_dept,
         u.is_active,
-        p.permission_name,
-        r.name as role_name
+        u.status
+        ${includePassword ? ', u.password' : ''}
       FROM users u
-      JOIN user_module_permissions ump ON ump.user_id = u.id
+      WHERE (
+        u.id::text = ANY($1::text[])
+        OR LOWER(COALESCE(u.username, '')) = ANY($2::text[])
+        OR LOWER(COALESCE(u.emp_id, '')) = ANY($2::text[])
+      )
+        AND u.deleted_at IS NULL
+      LIMIT 1;
+    `;
+    const userRes = await zydusPool.query(userQuery, [candidateList, lowerCandidates]);
+    if (!userRes.rows || userRes.rows.length === 0) {
+      return null;
+    }
+
+    const u = userRes.rows[0];
+    const isActive = u.is_active !== false && String(u.status || 'active').toLowerCase() !== 'inactive';
+
+    // Fetch central roles for user
+    const roleQuery = `
+      SELECT DISTINCT UPPER(r.name) AS role_name
+      FROM user_roles ur
+      JOIN roles r ON ur.role_id = r.id
+      WHERE ur.user_id::text = $1 AND r.deleted_at IS NULL
+    `;
+    const roleRes = await zydusPool.query(roleQuery, [u.id]);
+    const roleNames = (roleRes.rows || []).map((r) => r.role_name).filter(Boolean);
+
+    // Fetch module permissions for WORKORDER
+    const permQuery = `
+      SELECT DISTINCT UPPER(p.permission_name) AS permission_name
+      FROM user_module_permissions ump
       JOIN modules m ON ump.module_id = m.id
       LEFT JOIN permissions p ON ump.permission_id = p.id
-      LEFT JOIN user_roles ur ON ur.user_id = u.id
-      LEFT JOIN roles r ON ur.role_id = r.id
-      WHERE (u.emp_id = ANY($1::text[]) OR u.username = ANY($1::text[]) OR u.id::text = ANY($1::text[]))
-        AND UPPER(m.module_key) = ANY($2::text[])
-        AND (u.is_active = true OR u.is_active IS NULL)
-      LIMIT 1;
+      WHERE ump.user_id::text = $1
+        AND UPPER(m.module_key) = $2
     `;
-    const res = await zydusPool.query(modQuery, [candidateList, moduleKeys]);
-    if (res.rows && res.rows.length > 0) {
-      return res.rows[0];
-    }
+    const permRes = await zydusPool.query(permQuery, [u.id, ZYDUS_MODULE_KEY]);
+    const modPerms = (permRes.rows || [])
+      .map((r) => String(r.permission_name || '').trim().toUpperCase())
+      .filter(Boolean);
 
-    const adminQuery = `
-      SELECT DISTINCT
-        u.id as zydus_user_id,
-        u.emp_id,
-        u.username,
-        u.full_name,
-        u.email,
-        u.emp_dept,
-        u.is_active,
-        r.name as role_name
-      FROM users u
-      JOIN user_roles ur ON ur.user_id = u.id
-      JOIN roles r ON ur.role_id = r.id
-      WHERE (u.emp_id = ANY($1::text[]) OR u.username = ANY($1::text[]) OR u.id::text = ANY($1::text[]))
-        AND UPPER(r.name) IN ('SUPER_ADMIN', 'ADMIN')
-        AND (u.is_active = true OR u.is_active IS NULL)
-      LIMIT 1;
-    `;
-    const adminRes = await zydusPool.query(adminQuery, [candidateList]);
-    if (adminRes.rows && adminRes.rows.length > 0) {
-      return adminRes.rows[0];
-    }
+    const hasModuleRow = (permRes.rows || []).length > 0;
+    const isSuperAdmin = roleNames.includes('SUPER_ADMIN') || modPerms.includes('SUPER_ADMIN');
+    const isAdmin = isSuperAdmin || roleNames.includes('ADMIN') || modPerms.includes('ADMIN');
 
-    return null;
+    const permissions = isSuperAdmin
+      ? ALL_WORKORDER_PERMISSIONS
+      : isAdmin
+        ? [...new Set([...modPerms, ...ADMIN_DEFAULT_WORKORDER_PERMISSIONS])]
+        : [...new Set(modPerms)];
+
+    return {
+      id: u.id,
+      username: String(u.username || u.emp_id || u.id).trim(),
+      empCode: u.emp_id ? String(u.emp_id).trim() : null,
+      name: u.full_name || u.username,
+      email: u.email || null,
+      mobileNo: u.mobile_number || null,
+      department: u.emp_dept ? String(u.emp_dept) : null,
+      departmentId: u.his_dept ? String(u.his_dept) : null,
+      isSuperAdmin,
+      isAdmin,
+      hasModuleAccess: isSuperAdmin || isAdmin || hasModuleRow,
+      permissions,
+      status: isActive ? 'active' : 'inactive',
+      ...(includePassword ? { passwordHash: u.password || '' } : {})
+    };
   } catch (err) {
-    console.error('[verifyAndFetchZydusModuleUser] Error querying ZydusApp DB:', err.message);
+    console.error('[resolveZydusUser] Error querying ZydusApp DB:', err.message);
     return null;
   }
 };
 
-export const provisionUserFromZydusApp = async (identifiers = []) => {
+/**
+ * Batch-resolve user display objects (id, username, name, mobileNo) from zydusapp.users
+ * so Work Orders, GRNs, PDFs, and Reports need no local users table.
+ */
+export const fetchZydusUsersByIds = async (rawIds = []) => {
+  const uniqueIds = [...new Set((rawIds || []).map((v) => String(v || '').trim()).filter(Boolean))];
+  const map = new Map();
+  if (uniqueIds.length === 0) return map;
+
   try {
-    const candidateList = (Array.isArray(identifiers) ? identifiers : [identifiers])
-      .map((c) => String(c || '').trim())
-      .filter(Boolean);
-
-    if (candidateList.length === 0) return null;
-
-    const zydusData = await verifyAndFetchZydusModuleUser(candidateList);
-    if (!zydusData) return null;
-
-    const username = String(zydusData.username || zydusData.emp_id).trim();
-    const empCode = zydusData.emp_id ? String(zydusData.emp_id).trim() : null;
-    if (!username) return null;
-
-    let localUser = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { username: { equals: username, mode: 'insensitive' } },
-          ...(empCode ? [{ empCode: { equals: empCode, mode: 'insensitive' } }] : [])
-        ]
-      }
-    });
-
-    const isSuperAdmin =
-      String(zydusData.role_name || '').trim().toUpperCase() === 'SUPER_ADMIN' ||
-      String(zydusData.permission_name || '').trim().toUpperCase() === 'SUPER_ADMIN';
-
-    if (!localUser) {
-      const placeholderPassword = await bcrypt.hash(
-        `HINAI_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-        10
-      );
-
-      localUser = await prisma.user.create({
-        data: {
-          username,
-          empCode: empCode || null,
-          name: zydusData.full_name || username,
-          email: zydusData.email && zydusData.email.trim() ? zydusData.email.trim() : null,
-          department: zydusData.emp_dept ? String(zydusData.emp_dept) : null,
-          password: placeholderPassword,
-          isSuperAdmin,
-          canCancelApproved: isSuperAdmin,
-          status: 'active'
-        }
-      });
-    } else {
-      localUser = await prisma.user.update({
-        where: { id: localUser.id },
-        data: {
-          name: zydusData.full_name || localUser.name,
-          email: zydusData.email && zydusData.email.trim() ? zydusData.email.trim() : localUser.email,
-          isSuperAdmin: localUser.isSuperAdmin || isSuperAdmin,
-          status: 'active'
-        }
-      });
+    const lowerIds = uniqueIds.map((v) => v.toLowerCase());
+    const query = `
+      SELECT id::text AS id, username, emp_id, full_name, mobile_number
+      FROM users
+      WHERE id::text = ANY($1::text[])
+         OR LOWER(COALESCE(username, '')) = ANY($2::text[])
+         OR LOWER(COALESCE(emp_id, '')) = ANY($2::text[])
+    `;
+    const res = await zydusPool.query(query, [uniqueIds, lowerIds]);
+    for (const row of res.rows || []) {
+      const profile = {
+        id: row.id,
+        username: row.username || row.emp_id || row.id,
+        name: row.full_name || row.username || row.id,
+        mobileNo: row.mobile_number || null
+      };
+      map.set(row.id, profile);
+      if (row.username) map.set(String(row.username), profile);
+      if (row.emp_id) map.set(String(row.emp_id), profile);
     }
-
-    return localUser;
   } catch (err) {
-    console.error('[provisionUserFromZydusApp] Error auto-provisioning user:', err.message);
-    return null;
+    console.error('[fetchZydusUsersByIds] Error querying ZydusApp DB:', err.message);
   }
+
+  for (const id of uniqueIds) {
+    if (!map.has(id)) {
+      map.set(id, { id, username: id, name: id, mobileNo: null });
+    }
+  }
+
+  return map;
 };

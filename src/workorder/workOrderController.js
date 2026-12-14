@@ -13,9 +13,18 @@ import {
   round2
 } from './workOrderUtils.js';
 import {
-  hasWoRights,
+  canApproveDoc,
+  canCancelApprovedDoc,
+  canCancelPendingDoc,
+  canCreateDoc,
+  canDeleteDoc,
+  canReadDoc,
+  canUpdateDoc,
+  getCentralSiteLookup,
+  hydrateSiteOnRecords,
   isSiteAllowed,
-  resolveAllowedSites
+  resolveAllowedSites,
+  resolveCentralSiteForLocal
 } from './siteAccess.js';
 import { WO_UPLOAD_DIR, deleteStoredFile } from '../middleware/docUploadMiddleware.js';
 import { toFullFileUrl } from '../utils/urlHelper.js';
@@ -24,6 +33,24 @@ import {
   WO_EXCLUDED_CREATE_SITE_ID,
   WO_NUMBER_ORG_PREFIX
 } from '../config/workOrderConfig.js';
+import { fetchZydusUsersByIds } from '../services/zydusAppService.js';
+
+const hydrateWorkOrdersUsers = async (rows) => {
+  const list = Array.isArray(rows) ? rows : [rows].filter(Boolean);
+  if (list.length === 0) return rows;
+  const ids = list.flatMap((w) => [w.createdById, w.updatedById, w.approvedById, w.cancelById]).filter(Boolean);
+  const [userMap] = await Promise.all([
+    fetchZydusUsersByIds(ids),
+    hydrateSiteOnRecords(list)
+  ]);
+  for (const w of list) {
+    if (w.createdById) w.createdBy = userMap.get(String(w.createdById));
+    if (w.updatedById) w.updatedBy = userMap.get(String(w.updatedById));
+    if (w.approvedById) w.approvedBy = userMap.get(String(w.approvedById));
+    if (w.cancelById) w.cancelBy = userMap.get(String(w.cancelById));
+  }
+  return rows;
+};
 
 const parsePayload = (req) => {
   if (req.body && typeof req.body.payload === 'string') {
@@ -206,10 +233,6 @@ const validateWorkOrderPayload = (data, { isEdit = false } = {}) => {
 const woFullInclude = {
   site: true,
   store: true,
-  createdBy: { select: { id: true, name: true, username: true, mobileNo: true } },
-  updatedBy: { select: { id: true, name: true, username: true } },
-  approvedBy: { select: { id: true, name: true, username: true } },
-  cancelBy: { select: { id: true, name: true, username: true } },
   items: { orderBy: { id: 'asc' } },
   freight: true,
   terms: { orderBy: { id: 'asc' } },
@@ -218,11 +241,13 @@ const woFullInclude = {
 
 export const listWorkOrders = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'WO')) {
       return response.forbidden(res, 'User does not have access to Work Orders');
     }
 
-    const { allowedSiteIds } = await resolveAllowedSites(req.user);
+    const { allowedSiteIds, sites: allowedSites } = await resolveAllowedSites(req.user, {
+      authHeader: req.headers.authorization || null
+    });
     if (allowedSiteIds.length === 0) {
       return response.success(res, 'Work orders retrieved successfully', []);
     }
@@ -268,6 +293,15 @@ export const listWorkOrders = async (req, res) => {
 
     if (search && String(search).trim()) {
       const q = String(search).trim();
+      const qLower = q.toLowerCase();
+      const matchingSiteIds = allowedSites
+        .filter(
+          (s) =>
+            String(s.siteName || '').toLowerCase().includes(qLower) ||
+            String(s.siteCode || '').toLowerCase().includes(qLower) ||
+            String(s.siteHeader || '').toLowerCase().includes(qLower)
+        )
+        .map((s) => s.siteId);
       where.OR = [
         { workOrderNo: { contains: q, mode: 'insensitive' } },
         { sub: { contains: q, mode: 'insensitive' } },
@@ -275,7 +309,7 @@ export const listWorkOrders = async (req, res) => {
         { vendorCode: { contains: q, mode: 'insensitive' } },
         { status: { contains: q, mode: 'insensitive' } },
         { approvedStatus: { contains: q, mode: 'insensitive' } },
-        { site: { siteName: { contains: q, mode: 'insensitive' } } },
+        ...(matchingSiteIds.length > 0 ? [{ siteId: { in: matchingSiteIds } }] : []),
         { store: { storeName: { contains: q, mode: 'insensitive' } } }
       ];
     }
@@ -284,11 +318,12 @@ export const listWorkOrders = async (req, res) => {
       where,
       include: {
         site: true,
-        store: true,
-        createdBy: { select: { id: true, name: true, username: true } }
+        store: true
       },
       orderBy: { id: 'desc' }
     });
+
+    await hydrateWorkOrdersUsers(rows);
 
     return response.success(
       res,
@@ -302,7 +337,7 @@ export const listWorkOrders = async (req, res) => {
 
 export const getNextWorkOrderNumber = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'WO')) {
       return response.forbidden(res, 'User does not have access to this action');
     }
 
@@ -319,22 +354,24 @@ export const getNextWorkOrderNumber = async (req, res) => {
       return response.forbidden(res, 'User does not have access to this site');
     }
 
-    const [site, store, maxAgg] = await Promise.all([
+    const [site, store, maxAgg, lookup] = await Promise.all([
       prisma.site.findUnique({ where: { siteId } }),
       prisma.store.findUnique({ where: { id: storeId } }),
       prisma.workOrder.aggregate({
         where: { siteId },
         _max: { srNo: true }
-      })
+      }),
+      getCentralSiteLookup(req.headers.authorization || null)
     ]);
 
     if (!site) return response.notFound(res, 'Site not found');
     if (!store) return response.notFound(res, 'Store not found');
 
+    const resolvedSite = resolveCentralSiteForLocal(site, lookup);
     const nextSrNo = (maxAgg._max.srNo || 0) + 1;
     const paddedSrNo = String(nextSrNo).padStart(3, '0');
     const { fy } = getISTDateParts();
-    const workOrderNo = `${WO_NUMBER_ORG_PREFIX}/${site.siteCode}/WO/${fy}/${store.storeCode}/${paddedSrNo}${isCapex ? 'C' : ''}`;
+    const workOrderNo = `${WO_NUMBER_ORG_PREFIX}/${resolvedSite.siteCode}/WO/${fy}/${store.storeCode}/${paddedSrNo}${isCapex ? 'C' : ''}`;
 
     return response.success(res, 'Next work order number generated', {
       srNo: nextSrNo,
@@ -348,7 +385,7 @@ export const getNextWorkOrderNumber = async (req, res) => {
 
 export const getWorkOrderById = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'WO')) {
       return response.forbidden(res, 'User does not have access to Work Orders');
     }
     const id = Number(req.params.id);
@@ -376,6 +413,8 @@ export const getWorkOrderById = async (req, res) => {
       return response.forbidden(res, 'User does not have access to this site');
     }
 
+    await hydrateWorkOrdersUsers(wo);
+
     return response.success(res, 'Work order fetched successfully', {
       ...serializeWorkOrder(wo, req),
       grns: wo.grns.map((g) => ({
@@ -392,9 +431,9 @@ export const getWorkOrderById = async (req, res) => {
 export const createWorkOrder = async (req, res) => {
   const uploadedFiles = req.uploadedFiles || [];
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canCreateDoc(req.user, 'WO')) {
       cleanupUploadedFiles(uploadedFiles);
-      return response.forbidden(res, 'User does not have access to create Work Orders');
+      return response.forbidden(res, 'User does not have permission to create Work Orders');
     }
 
     let data;
@@ -449,17 +488,23 @@ export const createWorkOrder = async (req, res) => {
           .filter((t) => t.code && t.termCondition)
       : [];
 
+    const centralLookup = await getCentralSiteLookup(req.headers.authorization || null);
+
     const createdWo = await prisma.$transaction(async (tx) => {
       // Lock parent site row for atomic sr_no generation
       const lockedSites = await tx.$queryRaw`
-        SELECT site_code FROM site WHERE site_id = ${siteId} FOR UPDATE
+        SELECT site_id, mst_id FROM site WHERE site_id = ${siteId} FOR UPDATE
       `;
       if (!lockedSites || lockedSites.length === 0) {
         const err = new Error('Site not found');
         err.statusCode = 404;
         throw err;
       }
-      const siteCode = lockedSites[0].site_code;
+      const resolvedSite = resolveCentralSiteForLocal(
+        { siteId: lockedSites[0].site_id, mstId: lockedSites[0].mst_id },
+        centralLookup
+      );
+      const siteCode = resolvedSite.siteCode;
 
       const store = await tx.store.findUnique({ where: { id: storeId } });
       if (!store) {
@@ -529,6 +574,8 @@ export const createWorkOrder = async (req, res) => {
       return wo;
     });
 
+    await hydrateWorkOrdersUsers(createdWo);
+
     return response.created(res, 'Work order created successfully', serializeWorkOrder(createdWo, req));
   } catch (error) {
     cleanupUploadedFiles(uploadedFiles);
@@ -542,9 +589,9 @@ export const createWorkOrder = async (req, res) => {
 export const updateWorkOrder = async (req, res) => {
   const uploadedFiles = req.uploadedFiles || [];
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canUpdateDoc(req.user, 'WO')) {
       cleanupUploadedFiles(uploadedFiles);
-      return response.forbidden(res, 'User does not have access to edit Work Orders');
+      return response.forbidden(res, 'User does not have permission to edit Work Orders');
     }
 
     const id = Number(req.params.id);
@@ -721,6 +768,8 @@ export const updateWorkOrder = async (req, res) => {
       deleteStoredFile(WO_UPLOAD_DIR, fname);
     }
 
+    await hydrateWorkOrdersUsers(updatedWo);
+
     return response.success(res, 'Work order updated successfully', serializeWorkOrder(updatedWo, req));
   } catch (error) {
     cleanupUploadedFiles(uploadedFiles);
@@ -730,8 +779,8 @@ export const updateWorkOrder = async (req, res) => {
 
 export const updateWorkOrderVendorContact = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
-      return response.forbidden(res, 'User does not have access to this action');
+    if (!canUpdateDoc(req.user, 'WO')) {
+      return response.forbidden(res, 'User does not have UPDATE permission for this action');
     }
     const id = Number(req.params.id);
     if (!Number.isFinite(id)) {
@@ -769,6 +818,8 @@ export const updateWorkOrderVendorContact = async (req, res) => {
       include: woFullInclude
     });
 
+    await hydrateWorkOrdersUsers(updated);
+
     return response.success(res, 'Vendor contact details updated successfully', serializeWorkOrder(updated, req));
   } catch (error) {
     return response.serverError(res, 'Failed to update vendor contact details', error);
@@ -777,8 +828,8 @@ export const updateWorkOrderVendorContact = async (req, res) => {
 
 export const approveWorkOrder = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
-      return response.forbidden(res, 'User does not have access to approve Work Orders');
+    if (!canApproveDoc(req.user)) {
+      return response.forbidden(res, 'User does not have WO_APPROVE permission to approve Work Orders');
     }
     const id = Number(req.params.id);
     if (!Number.isFinite(id)) {
@@ -812,6 +863,8 @@ export const approveWorkOrder = async (req, res) => {
       include: woFullInclude
     });
 
+    await hydrateWorkOrdersUsers(updated);
+
     return response.success(res, 'Work order approved successfully', serializeWorkOrder(updated, req));
   } catch (error) {
     return response.serverError(res, 'Failed to approve work order', error);
@@ -820,7 +873,7 @@ export const approveWorkOrder = async (req, res) => {
 
 export const cancelWorkOrder = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'WO')) {
       return response.forbidden(res, 'User does not have access to cancel Work Orders');
     }
     const id = Number(req.params.id);
@@ -838,11 +891,19 @@ export const cancelWorkOrder = async (req, res) => {
       return response.forbidden(res, 'User does not have access to this site');
     }
 
-    if (existing.status !== 'Pending') {
+    if (existing.status === 'Cancel' || existing.status === 'Closed') {
       return res.status(409).json({
         success: false,
-        message: 'Only Pending work orders can be cancelled'
+        message: 'Closed or already cancelled work orders cannot be cancelled'
       });
+    }
+
+    if (existing.approvedStatus === 'Approved') {
+      if (!canCancelApprovedDoc(req.user)) {
+        return response.forbidden(res, 'User does not have WO_CANCEL_APPROVED permission to cancel an Approved work order');
+      }
+    } else if (!canCancelPendingDoc(req.user, 'WO')) {
+      return response.forbidden(res, 'User does not have permission to cancel Pending work orders');
     }
 
     const updated = await prisma.workOrder.update({
@@ -855,6 +916,8 @@ export const cancelWorkOrder = async (req, res) => {
       },
       include: woFullInclude
     });
+
+    await hydrateWorkOrdersUsers(updated);
 
     return response.success(res, 'Work order cancelled successfully', serializeWorkOrder(updated, req));
   } catch (error) {
@@ -872,7 +935,7 @@ const csvEscape = (value) => {
 
 export const exportWorkOrderCsv = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'WO')) {
       return response.forbidden(res, 'User does not have access to export Work Orders');
     }
     const id = Number(req.params.id);
@@ -932,7 +995,7 @@ export const exportWorkOrderCsv = async (req, res) => {
 
 export const generateWorkOrderPdf = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'WO')) {
       return response.forbidden(res, 'User does not have access to print Work Orders');
     }
     const id = Number(req.params.id);
@@ -953,6 +1016,8 @@ export const generateWorkOrderPdf = async (req, res) => {
       return response.forbidden(res, 'User does not have access to this site');
     }
 
+    await hydrateWorkOrdersUsers(wo);
+
     return streamWorkOrderPdf(wo, req.user, res);
   } catch (error) {
     if (!res.headersSent) {
@@ -963,7 +1028,7 @@ export const generateWorkOrderPdf = async (req, res) => {
 
 export const listWorkOrderDocs = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'WO')) {
       return response.forbidden(res, 'User does not have access to Work Order Documents');
     }
 
@@ -992,6 +1057,8 @@ export const listWorkOrderDocs = async (req, res) => {
       orderBy: { id: 'desc' }
     });
 
+    await hydrateSiteOnRecords(docs, req.headers.authorization || null);
+
     const formatted = docs.map((d) => ({
       id: d.id,
       workOrderDataId: d.workOrderDataId,
@@ -1011,8 +1078,8 @@ export const listWorkOrderDocs = async (req, res) => {
 
 export const deleteWorkOrderDoc = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
-      return response.forbidden(res, 'User does not have access to delete Work Order Documents');
+    if (!canDeleteDoc(req.user, 'WO')) {
+      return response.forbidden(res, 'User does not have DELETE permission to delete Work Order Documents');
     }
     const attachmentId = Number(req.params.attachmentId);
     if (!Number.isFinite(attachmentId)) {

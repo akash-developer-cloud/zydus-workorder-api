@@ -1,11 +1,12 @@
 import prisma from '../config/prisma.js';
 import {
-  WO_DEFAULT_RIGHTS,
   WO_LEGACY_PRIVILEGED_CANCEL_USERNAMES,
   WO_PDF_DEFAULTS,
+  WO_PERMISSIONS,
   WO_ZYDUS_SITE_MATCH_RULES
 } from '../config/workOrderConfig.js';
 import {
+  fetchZydusSitesCatalog,
   fetchZydusSitesFromApi,
   fetchZydusUserModuleSites,
   syncZydusSitesToLocal
@@ -13,6 +14,114 @@ import {
 import { getZydusAppSites } from '../config/zydusappDb.js';
 
 const LEGACY_PRIVILEGED_CANCEL_USERNAMES = new Set(WO_LEGACY_PRIVILEGED_CANCEL_USERNAMES);
+
+const findMatchRule = ({ siteId = null, mstId = null, siteHeader = '', siteCode = '', siteName = '' } = {}) => {
+  const numSiteId = siteId !== null && siteId !== undefined ? Number(siteId) : null;
+  const numMstId = mstId !== null && mstId !== undefined ? Number(mstId) : null;
+  const header = String(siteHeader || '').toUpperCase().trim();
+  const code = String(siteCode || '').toUpperCase().trim();
+  const name = String(siteName || '').toLowerCase().trim();
+
+  for (const rule of WO_ZYDUS_SITE_MATCH_RULES) {
+    if (
+      (numMstId !== null && rule.mstId === numMstId) ||
+      (numSiteId !== null && rule.siteId === numSiteId) ||
+      (header && rule.headers.includes(header)) ||
+      (code && rule.codes.includes(code)) ||
+      (name && rule.nameIncludes.some((part) => name.includes(part)))
+    ) {
+      return rule;
+    }
+  }
+  return null;
+};
+
+/**
+ * Merge local site metadata (billingAddress, signatoryName) with central ZydusApp site data
+ * (siteName, siteHeader, siteCode, siteLogo, mstId, siteId).
+ */
+export const mergeSiteWithCentral = (localSite, centralSite) => {
+  const siteId = localSite?.siteId ?? centralSite?.siteId ?? null;
+  const mstId = centralSite?.mstId ?? localSite?.mstId ?? null;
+  const rule = findMatchRule({
+    siteId,
+    mstId,
+    siteHeader: centralSite?.siteHeader,
+    siteCode: centralSite?.siteCode,
+    siteName: centralSite?.siteName
+  });
+
+  const siteCode =
+    rule?.siteCode ||
+    centralSite?.siteCode ||
+    centralSite?.siteHeader ||
+    (siteId !== null ? `SITE-${siteId}` : '');
+  const siteName = centralSite?.siteName || rule?.fallbackName || siteCode;
+
+  return {
+    siteId,
+    mstId,
+    zydusSiteId: mstId,
+    centralSiteId: centralSite?.siteId ?? siteId,
+    siteName,
+    siteCode,
+    siteHeader: centralSite?.siteHeader || siteCode,
+    siteLogo: centralSite?.siteLogo || null,
+    headerImage: rule?.headerImage || WO_PDF_DEFAULTS.headerImage,
+    billingAddress: localSite?.billingAddress ?? '',
+    signatoryName: localSite?.signatoryName || WO_PDF_DEFAULTS.signatoryName
+  };
+};
+
+/**
+ * Build a lookup map of central ZydusApp sites indexed by mstId, central siteId, and legacy matched local siteId.
+ */
+export const getCentralSiteLookup = async (authHeader = null) => {
+  const catalog = await fetchZydusSitesCatalog(authHeader).catch(() => []);
+  const byMstId = new Map();
+  const bySiteId = new Map();
+
+  for (const cs of catalog) {
+    if (cs.mstId !== null && cs.mstId !== undefined) byMstId.set(Number(cs.mstId), cs);
+    if (cs.siteId !== null && cs.siteId !== undefined) bySiteId.set(Number(cs.siteId), cs);
+    const rule = findMatchRule(cs);
+    if (rule && !bySiteId.has(rule.siteId)) {
+      bySiteId.set(rule.siteId, cs);
+    }
+  }
+
+  return { catalog, byMstId, bySiteId };
+};
+
+export const resolveCentralSiteForLocal = (localSite, lookup) => {
+  if (!localSite && !lookup) return null;
+  const mstId = localSite?.mstId !== null && localSite?.mstId !== undefined ? Number(localSite.mstId) : null;
+  const siteId = localSite?.siteId !== null && localSite?.siteId !== undefined ? Number(localSite.siteId) : null;
+
+  let central = null;
+  if (mstId !== null && lookup?.byMstId?.has(mstId)) {
+    central = lookup.byMstId.get(mstId);
+  } else if (siteId !== null && lookup?.bySiteId?.has(siteId)) {
+    central = lookup.bySiteId.get(siteId);
+  }
+  return mergeSiteWithCentral(localSite, central);
+};
+
+export const hydrateSiteOnRecords = async (records, authHeader = null) => {
+  const list = Array.isArray(records) ? records : [records].filter(Boolean);
+  if (list.length === 0) return records;
+
+  const lookup = await getCentralSiteLookup(authHeader);
+  for (const rec of list) {
+    if (rec?.site) {
+      rec.site = resolveCentralSiteForLocal(rec.site, lookup);
+    }
+    if (rec?.workOrder?.site) {
+      rec.workOrder.site = resolveCentralSiteForLocal(rec.workOrder.site, lookup);
+    }
+  }
+  return records;
+};
 
 export const getPermissionSet = (user) => {
   if (!user || !Array.isArray(user.permissions)) return new Set();
@@ -27,42 +136,116 @@ export const hasCentralPermission = (user, ...names) => {
   if (!user) return false;
   if (user.isSuperAdmin) return true;
   const perms = getPermissionSet(user);
-  if (perms.has('SUPER_ADMIN') || perms.has('ALL')) return true;
+  if (perms.has('SUPER_ADMIN') || perms.has('ADMIN') || perms.has('ALL')) return true;
   return names.some((name) => perms.has(String(name || '').trim().toUpperCase()));
 };
 
+const hasAnyCrudPerm = (perms) =>
+  perms.has(WO_PERMISSIONS.READ) ||
+  perms.has(WO_PERMISSIONS.CREATE) ||
+  perms.has(WO_PERMISSIONS.UPDATE) ||
+  perms.has(WO_PERMISSIONS.DELETE);
+
 export const hasWoRights = (user) => {
   if (!user) return false;
-  if (user.isSuperAdmin || hasCentralPermission(user, 'SUPER_ADMIN', 'ADMIN', 'ALL', 'WO')) return true;
-  if (user.rights !== undefined && user.rights !== null) {
-    return String(user.rights) === WO_DEFAULT_RIGHTS;
+  if (user.isSuperAdmin) return true;
+  const perms = getPermissionSet(user);
+  if (perms.has('SUPER_ADMIN') || perms.has('ADMIN') || perms.has('ALL')) return true;
+  if (
+    perms.has(WO_PERMISSIONS.WO) ||
+    perms.has(WO_PERMISSIONS.APPROVE) ||
+    perms.has(WO_PERMISSIONS.CANCEL_APPROVED) ||
+    perms.has(WO_PERMISSIONS.REPORTS_READ)
+  ) {
+    return true;
   }
-  return true;
+  // If only GRN (without WO) is granted, restrict WO module access; otherwise allow generic CRUD fallback
+  if (hasAnyCrudPerm(perms) && !perms.has(WO_PERMISSIONS.GRN)) {
+    return true;
+  }
+  return Boolean(user.hasWoRights);
 };
 
 export const hasGrnAccess = (user) => {
-  if (!hasWoRights(user)) return false;
-  if (user.isSuperAdmin || hasCentralPermission(user, 'ADMIN', 'SUPER_ADMIN', 'ALL', 'GRN')) return true;
+  if (!user) return false;
+  if (user.isSuperAdmin) return true;
   const perms = getPermissionSet(user);
-  const hasGenericCrud =
-    perms.has('READ') || perms.has('CREATE') || perms.has('UPDATE') || perms.has('DELETE');
-  if (perms.has('WO') && !perms.has('GRN') && !hasGenericCrud) {
-    return false;
+  if (perms.has('SUPER_ADMIN') || perms.has('ADMIN') || perms.has('ALL')) return true;
+  if (perms.has(WO_PERMISSIONS.GRN)) return true;
+  // Backward-compatible fallback when user has generic CRUD but neither WO nor GRN was split yet
+  if (hasAnyCrudPerm(perms) && !perms.has(WO_PERMISSIONS.WO)) {
+    return user.canAccessGrn !== false;
   }
-  if (user.canAccessGrn === false) return false;
-  return true;
+  return false;
+};
+
+export const canReadDoc = (user, domain = 'WO') => {
+  const hasDomain = domain === 'GRN' ? hasGrnAccess(user) : hasWoRights(user);
+  if (!hasDomain) return false;
+  if (hasCentralPermission(user, WO_PERMISSIONS.READ)) return true;
+  const perms = getPermissionSet(user);
+  // If domain token (WO/GRN/WO_APPROVE) was granted without restricting CRUD, allow read
+  return !hasAnyCrudPerm(perms);
+};
+
+export const canCreateDoc = (user, domain = 'WO') => {
+  const hasDomain = domain === 'GRN' ? hasGrnAccess(user) : hasWoRights(user);
+  if (!hasDomain) return false;
+  return hasCentralPermission(user, WO_PERMISSIONS.CREATE);
+};
+
+export const canUpdateDoc = (user, domain = 'WO') => {
+  const hasDomain = domain === 'GRN' ? hasGrnAccess(user) : hasWoRights(user);
+  if (!hasDomain) return false;
+  return hasCentralPermission(user, WO_PERMISSIONS.UPDATE);
+};
+
+export const canDeleteDoc = (user, domain = 'WO') => {
+  const hasDomain = domain === 'GRN' ? hasGrnAccess(user) : hasWoRights(user);
+  if (!hasDomain) return false;
+  return hasCentralPermission(user, WO_PERMISSIONS.DELETE);
+};
+
+export const canApproveDoc = (user) => {
+  if (!hasWoRights(user) && !hasGrnAccess(user)) return false;
+  return hasCentralPermission(user, WO_PERMISSIONS.APPROVE);
+};
+
+export const canCancelPendingDoc = (user, domain = 'WO') => {
+  const hasDomain = domain === 'GRN' ? hasGrnAccess(user) : hasWoRights(user);
+  if (!hasDomain) return false;
+  return hasCentralPermission(
+    user,
+    WO_PERMISSIONS.UPDATE,
+    WO_PERMISSIONS.DELETE,
+    WO_PERMISSIONS.CANCEL_APPROVED
+  );
 };
 
 export const canCancelApprovedDoc = (user) => {
-  if (!hasWoRights(user)) return false;
-  if (user.isSuperAdmin) return true;
-  if (hasCentralPermission(user, 'CANCEL_APPROVED', 'SUPER_ADMIN', 'ADMIN', 'ALL')) return true;
-  if (user.canCancelApproved === true) return true;
+  if (!user) return false;
+  if (!hasWoRights(user) && !hasGrnAccess(user)) return false;
+  if (hasCentralPermission(user, WO_PERMISSIONS.CANCEL_APPROVED)) return true;
   return LEGACY_PRIVILEGED_CANCEL_USERNAMES.has(String(user.username || '').trim());
+};
+
+export const canReadReports = (user) => {
+  if (!user) return false;
+  return hasCentralPermission(user, WO_PERMISSIONS.REPORTS_READ);
 };
 
 const matchExistingSiteRow = (zydusSite, allSites) => {
   if (!zydusSite) return null;
+
+  const mstId = zydusSite.mstId ?? zydusSite.zydusSiteId;
+  if (mstId !== null && mstId !== undefined && mstId !== '') {
+    const numMstId = Number(mstId);
+    if (Number.isFinite(numMstId)) {
+      const byMst = allSites.find((s) => s.mstId === numMstId);
+      if (byMst) return byMst;
+    }
+  }
+
   const businessId = zydusSite.hisSiteId ?? zydusSite.siteId;
   if (businessId !== null && businessId !== undefined && businessId !== '') {
     const numId = Number(businessId);
@@ -72,92 +255,68 @@ const matchExistingSiteRow = (zydusSite, allSites) => {
     }
   }
 
-  const header = String(zydusSite.siteHeader || '').toUpperCase().trim();
-  const code = String(zydusSite.siteCode || '').toUpperCase().trim();
-  const name = String(zydusSite.siteName || '').toLowerCase().trim();
-
-  for (const rule of WO_ZYDUS_SITE_MATCH_RULES) {
-    const matched =
-      rule.headers.includes(header) ||
-      rule.codes.includes(code) ||
-      rule.nameIncludes.some((part) => name.includes(part));
-    if (matched) {
-      return allSites.find((s) => s.siteId === rule.siteId) || null;
-    }
+  const rule = findMatchRule({
+    siteId: businessId,
+    mstId,
+    siteHeader: zydusSite.siteHeader,
+    siteCode: zydusSite.siteCode,
+    siteName: zydusSite.siteName
+  });
+  if (rule) {
+    return allSites.find((s) => s.siteId === rule.siteId) || null;
   }
+
   return null;
 };
 
-/**
- * Derive a clean short siteCode for new dynamic ZydusApp sites.
- */
-const deriveSiteCode = (zs, fallbackSiteId) => {
-  const raw = String(zs.siteCode || zs.siteHeader || '').trim();
-  if (raw) return raw.slice(0, 20);
-  const name = String(zs.siteName || '').trim();
-  if (name) return name.slice(0, 20).toUpperCase();
-  return `SITE-${fallbackSiteId}`;
-};
-
-/**
- * Sync dynamic ZydusApp site list into local `site` table (preserving existing
- * PDF metadata like headerImage/billingAddress/signatoryName, and auto-creating
- * any newly added ZydusApp sites).
- */
 const syncDynamicZydusSites = async (zydusSites = []) => {
   if (!Array.isArray(zydusSites) || zydusSites.length === 0) {
     return [];
   }
 
   const existingSites = await prisma.site.findMany({
-    where: { status: 'Active' },
-    orderBy: { id: 'asc' }
+    orderBy: { siteId: 'asc' }
   });
 
+  const usedMstIds = new Set(existingSites.map((s) => s.mstId).filter((id) => id !== null && id !== undefined));
   const resolved = new Map();
 
   for (const zs of zydusSites) {
+    const mstId = Number.isFinite(Number(zs.mstId ?? zs.zydusSiteId))
+      ? Number(zs.mstId ?? zs.zydusSiteId)
+      : null;
+
     let siteRow = matchExistingSiteRow(zs, existingSites);
 
     if (siteRow) {
-      // Keep siteCode / PDF metadata if already configured, sync siteName if changed
-      if (zs.siteName && zs.siteName !== siteRow.siteName) {
+      if (mstId !== null && siteRow.mstId == null && !usedMstIds.has(mstId)) {
         siteRow = await prisma.site.update({
-          where: { id: siteRow.id },
-          data: { siteName: zs.siteName }
+          where: { siteId: siteRow.siteId },
+          data: { mstId }
         });
+        usedMstIds.add(mstId);
       }
     } else {
-      const targetSiteId = Number(zs.hisSiteId || zs.siteId || zs.zydusSiteId || zs.id);
+      const targetSiteId = Number(zs.siteId ?? zs.hisSiteId ?? zs.mstId ?? zs.zydusSiteId ?? zs.id);
       if (!Number.isFinite(targetSiteId)) continue;
 
-      const derivedCode = deriveSiteCode(zs, targetSiteId);
+      const assignMstId = mstId !== null && !usedMstIds.has(mstId) ? mstId : null;
       siteRow = await prisma.site.upsert({
         where: { siteId: targetSiteId },
-        update: {
-          siteName: zs.siteName || derivedCode,
-          status: 'Active'
-        },
+        update: assignMstId !== null ? { mstId: assignMstId } : {},
         create: {
           siteId: targetSiteId,
-          siteName: zs.siteName || derivedCode,
-          siteCode: derivedCode,
-          headerImage: WO_PDF_DEFAULTS.headerImage,
+          mstId: assignMstId,
           billingAddress: '',
-          signatoryName: WO_PDF_DEFAULTS.signatoryName,
-          status: 'Active'
+          signatoryName: WO_PDF_DEFAULTS.signatoryName
         }
       });
+      if (assignMstId !== null) usedMstIds.add(assignMstId);
       existingSites.push(siteRow);
     }
 
     if (siteRow) {
-      resolved.set(siteRow.siteId, {
-        ...siteRow,
-        zydusSiteId: zs.zydusSiteId ?? Number(zs.id) ?? null,
-        hisSiteId: zs.hisSiteId ?? siteRow.siteId,
-        siteHeader: zs.siteHeader || siteRow.siteCode
-      });
+      resolved.set(siteRow.siteId, mergeSiteWithCentral(siteRow, zs));
     }
   }
 
@@ -165,8 +324,7 @@ const syncDynamicZydusSites = async (zydusSites = []) => {
 };
 
 /**
- * Fetch live sites for the current user dynamically from ZydusApp (API -> DB fallback),
- * plus any local privilege_site assignments.
+ * Fetch live sites for the current user dynamically from ZydusApp (WORKORDER module).
  */
 export const resolveAllowedSites = async (user, { excludeSiteId = null, authHeader = null } = {}) => {
   let dynamicZydusSites = [];
@@ -192,36 +350,22 @@ export const resolveAllowedSites = async (user, { excludeSiteId = null, authHead
   const syncedDynamic = await syncDynamicZydusSites(dynamicZydusSites);
   const allowedMap = new Map(syncedDynamic.map((s) => [s.siteId, s]));
 
-  // Also include local privilege_site assignments if configured
-  if (user?.id && !user?.isSuperAdmin) {
-    const privRows = await prisma.privilegeSite.findMany({
-      where: { userId: user.id },
-      include: { site: true }
-    });
-    for (const row of privRows) {
-      if (row.site && row.site.status === 'Active' && !allowedMap.has(row.site.siteId)) {
-        allowedMap.set(row.site.siteId, row.site);
-      }
-    }
-  }
-
-  // Fallback to local site table for Super Admin only if ZydusApp was completely unreachable
   if (user?.isSuperAdmin && allowedMap.size === 0) {
-    const localSites = await prisma.site.findMany({
-      where: { status: 'Active' },
-      orderBy: { id: 'asc' }
-    });
+    const [localSites, lookup] = await Promise.all([
+      prisma.site.findMany({ orderBy: { siteId: 'asc' } }),
+      getCentralSiteLookup(authHeader)
+    ]);
     for (const s of localSites) {
-      allowedMap.set(s.siteId, s);
+      allowedMap.set(s.siteId, resolveCentralSiteForLocal(s, lookup));
     }
   }
 
   let allowed = Array.from(allowedMap.values());
 
   if (excludeSiteId !== null && excludeSiteId !== undefined && excludeSiteId !== '') {
-    const exId = Number(excludeSiteId);
-    if (Number.isFinite(exId)) {
-      allowed = allowed.filter((s) => s.siteId !== exId);
+    const excluded = Number(excludeSiteId);
+    if (Number.isFinite(excluded)) {
+      allowed = allowed.filter((s) => s.siteId !== excluded);
     }
   }
 
@@ -232,6 +376,6 @@ export const resolveAllowedSites = async (user, { excludeSiteId = null, authHead
 };
 
 export const isSiteAllowed = (allowedSiteIds, siteId) => {
-  const sid = Number(siteId);
-  return Number.isFinite(sid) && allowedSiteIds.includes(sid);
+  const numeric = Number(siteId);
+  return Number.isFinite(numeric) && allowedSiteIds.includes(numeric);
 };

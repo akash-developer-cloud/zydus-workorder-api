@@ -1,7 +1,8 @@
 import ExcelJS from 'exceljs';
 import prisma from '../config/prisma.js';
 import response from '../utils/response.js';
-import { resolveAllowedSites, isSiteAllowed, hasWoRights } from '../workorder/siteAccess.js';
+import { resolveAllowedSites, isSiteAllowed, canReadReports, hydrateSiteOnRecords } from '../workorder/siteAccess.js';
+import { fetchZydusUsersByIds } from '../services/zydusAppService.js';
 import {
   formatDateDmy,
   getDisplayApprovedStatus,
@@ -39,8 +40,7 @@ const buildReportRows = async ({ type, siteIds, fromDate, toDate, vendorCode, st
         workOrder: {
           include: {
             site: true,
-            store: true,
-            createdBy: { select: { id: true, name: true, username: true } }
+            store: true
           }
         }
       },
@@ -51,11 +51,17 @@ const buildReportRows = async ({ type, siteIds, fromDate, toDate, vendorCode, st
       ? items.filter((it) => round2(it.qty) !== round2(it.receivedQty))
       : items;
 
+    const [userMap] = await Promise.all([
+      fetchZydusUsersByIds(filtered.map((it) => it.workOrder?.createdById)),
+      hydrateSiteOnRecords(filtered.map((it) => it.workOrder).filter(Boolean))
+    ]);
+
     return filtered.map((it, idx) => {
       const qty = round2(it.qty);
       const receivedQty = round2(it.receivedQty);
       const pendingQty = round2(Math.max(0, qty - receivedQty));
       const wo = it.workOrder;
+      const creator = wo.createdById ? userMap.get(String(wo.createdById)) : null;
       return {
         srNo: idx + 1,
         workOrderId: wo.id,
@@ -78,7 +84,7 @@ const buildReportRows = async ({ type, siteIds, fromDate, toDate, vendorCode, st
         pendingQty,
         status: wo.status,
         approvedStatus: getDisplayApprovedStatus(wo),
-        createdBy: wo.createdBy?.name || wo.createdBy?.username || ''
+        createdBy: creator?.name || creator?.username || ''
       };
     });
   }
@@ -106,7 +112,6 @@ const buildReportRows = async ({ type, siteIds, fromDate, toDate, vendorCode, st
         item: true,
         grn: {
           include: {
-            createdBy: { select: { id: true, name: true, username: true } },
             workOrder: {
               include: {
                 site: true,
@@ -119,10 +124,15 @@ const buildReportRows = async ({ type, siteIds, fromDate, toDate, vendorCode, st
       orderBy: [{ grnId: 'desc' }, { id: 'asc' }]
     });
 
+    const [grnUserMap] = await Promise.all([
+      fetchZydusUsersByIds(grnItems.map((gi) => gi.grn?.createdById)),
+      hydrateSiteOnRecords(grnItems.map((gi) => gi.grn).filter(Boolean))
+    ]);
     const seenGrnIds = new Set();
     return grnItems.map((gi, idx) => {
       const g = gi.grn;
       const wo = g.workOrder;
+      const creator = g.createdById ? grnUserMap.get(String(g.createdById)) : null;
       const isFirstForGrn = !seenGrnIds.has(g.grnId);
       seenGrnIds.add(g.grnId);
       const netFreightAmt = isFirstForGrn ? Number(g.netFreightAmt) : 0;
@@ -147,7 +157,7 @@ const buildReportRows = async ({ type, siteIds, fromDate, toDate, vendorCode, st
         netFreightAmt,
         netGrnAmt: Number(g.netGrnAmt),
         status: g.status,
-        createdBy: g.createdBy?.name || g.createdBy?.username || ''
+        createdBy: creator?.name || creator?.username || ''
       };
     });
   }
@@ -157,8 +167,8 @@ const buildReportRows = async ({ type, siteIds, fromDate, toDate, vendorCode, st
 
 export const getWoGrnReport = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
-      return response.forbidden(res, 'User does not have access to reports');
+    if (!canReadReports(req.user)) {
+      return response.forbidden(res, 'User does not have WO_REPORTS_READ permission to access reports');
     }
     const { type = 'awo', siteId, fromDate, toDate, vendorCode, storeId } = req.query;
     if (!['awo', 'wo', 'grn'].includes(String(type))) {
@@ -195,8 +205,8 @@ export const getWoGrnReport = async (req, res) => {
 
 export const exportWoGrnReportExcel = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
-      return response.forbidden(res, 'User does not have access to reports');
+    if (!canReadReports(req.user)) {
+      return response.forbidden(res, 'User does not have WO_REPORTS_READ permission to export reports');
     }
     const { type = 'awo', siteId, fromDate, toDate, vendorCode, storeId } = req.query;
     if (!['awo', 'wo', 'grn'].includes(String(type))) {

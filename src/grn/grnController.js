@@ -12,11 +12,18 @@ import {
   toISTDayBounds
 } from '../workorder/workOrderUtils.js';
 import {
+  canApproveDoc,
   canCancelApprovedDoc,
-  hasGrnAccess,
-  hasWoRights,
+  canCancelPendingDoc,
+  canCreateDoc,
+  canDeleteDoc,
+  canReadDoc,
+  canUpdateDoc,
+  getCentralSiteLookup,
+  hydrateSiteOnRecords,
   isSiteAllowed,
-  resolveAllowedSites
+  resolveAllowedSites,
+  resolveCentralSiteForLocal
 } from '../workorder/siteAccess.js';
 import { GRN_UPLOAD_DIR, deleteStoredFile } from '../middleware/docUploadMiddleware.js';
 import { toFullFileUrl } from '../utils/urlHelper.js';
@@ -25,6 +32,24 @@ import {
   GRN_ADVISORY_LOCK_KEY,
   GRN_NUMBER_ORG_PREFIX
 } from '../config/grnConfig.js';
+import { fetchZydusUsersByIds } from '../services/zydusAppService.js';
+
+const hydrateGrnsUsers = async (rows) => {
+  const list = Array.isArray(rows) ? rows : [rows].filter(Boolean);
+  if (list.length === 0) return rows;
+  const ids = list.flatMap((g) => [g.createdById, g.updatedById, g.approvedById, g.cancelById]).filter(Boolean);
+  const [userMap] = await Promise.all([
+    fetchZydusUsersByIds(ids),
+    hydrateSiteOnRecords(list)
+  ]);
+  for (const g of list) {
+    if (g.createdById) g.createdBy = userMap.get(String(g.createdById));
+    if (g.updatedById) g.updatedBy = userMap.get(String(g.updatedById));
+    if (g.approvedById) g.approvedBy = userMap.get(String(g.approvedById));
+    if (g.cancelById) g.cancelBy = userMap.get(String(g.cancelById));
+  }
+  return rows;
+};
 
 const parsePayload = (req) => {
   if (req.body && typeof req.body.payload === 'string') {
@@ -157,10 +182,6 @@ const grnFullInclude = {
       freight: true
     }
   },
-  createdBy: { select: { id: true, name: true, username: true, mobileNo: true } },
-  updatedBy: { select: { id: true, name: true, username: true } },
-  approvedBy: { select: { id: true, name: true, username: true } },
-  cancelBy: { select: { id: true, name: true, username: true } },
   items: {
     include: { item: true },
     orderBy: { id: 'asc' }
@@ -170,7 +191,7 @@ const grnFullInclude = {
 
 export const listGrns = async (req, res) => {
   try {
-    if (!hasGrnAccess(req.user)) {
+    if (!canReadDoc(req.user, 'GRN')) {
       return response.forbidden(res, 'User does not have access to GRNs');
     }
 
@@ -236,11 +257,12 @@ export const listGrns = async (req, res) => {
             site: true,
             store: true
           }
-        },
-        createdBy: { select: { id: true, name: true, username: true } }
+        }
       },
       orderBy: { grnId: 'desc' }
     });
+
+    await hydrateGrnsUsers(rows);
 
     return response.success(
       res,
@@ -254,7 +276,7 @@ export const listGrns = async (req, res) => {
 
 export const getNextGrnNumber = async (req, res) => {
   try {
-    if (!hasGrnAccess(req.user)) {
+    if (!canReadDoc(req.user, 'GRN')) {
       return response.forbidden(res, 'User does not have access to this action');
     }
 
@@ -280,19 +302,21 @@ export const getNextGrnNumber = async (req, res) => {
       return response.forbidden(res, 'User does not have access to this site');
     }
 
-    const [site, store, maxAgg] = await Promise.all([
+    const [site, store, maxAgg, lookup] = await Promise.all([
       prisma.site.findUnique({ where: { siteId } }),
       prisma.store.findUnique({ where: { id: storeId } }),
-      prisma.grn.aggregate({ _max: { grnId: true } })
+      prisma.grn.aggregate({ _max: { grnId: true } }),
+      getCentralSiteLookup(req.headers.authorization || null)
     ]);
 
     if (!site) return response.notFound(res, 'Site not found');
     if (!store) return response.notFound(res, 'Store not found');
 
+    const resolvedSite = resolveCentralSiteForLocal(site, lookup);
     const nextSrNo = (maxAgg._max.grnId || 0) + 1;
     const padded = String(nextSrNo).padStart(3, '0');
     const { fy } = getISTDateParts();
-    const grnNo = `${GRN_NUMBER_ORG_PREFIX}/${site.siteCode}/GRN/${fy}/${store.storeCode}/${padded}`;
+    const grnNo = `${GRN_NUMBER_ORG_PREFIX}/${resolvedSite.siteCode}/GRN/${fy}/${store.storeCode}/${padded}`;
 
     return response.success(res, 'Next GRN number generated', {
       srNo: nextSrNo,
@@ -306,7 +330,7 @@ export const getNextGrnNumber = async (req, res) => {
 
 export const checkDuplicateInvoice = async (req, res) => {
   try {
-    if (!hasGrnAccess(req.user)) {
+    if (!canReadDoc(req.user, 'GRN')) {
       return response.forbidden(res, 'User does not have access to this action');
     }
 
@@ -351,7 +375,7 @@ export const checkDuplicateInvoice = async (req, res) => {
 
 export const getGrnById = async (req, res) => {
   try {
-    if (!hasGrnAccess(req.user)) {
+    if (!canReadDoc(req.user, 'GRN')) {
       return response.forbidden(res, 'User does not have access to GRNs');
     }
 
@@ -374,6 +398,8 @@ export const getGrnById = async (req, res) => {
       return response.forbidden(res, 'User does not have access to this site');
     }
 
+    await hydrateGrnsUsers(grn);
+
     return response.success(res, 'GRN fetched successfully', serializeGrn(grn, req));
   } catch (error) {
     return response.serverError(res, 'Failed to fetch GRN details', error);
@@ -383,9 +409,9 @@ export const getGrnById = async (req, res) => {
 export const createGrn = async (req, res) => {
   const uploadedFiles = req.uploadedFiles || [];
   try {
-    if (!hasGrnAccess(req.user)) {
+    if (!canCreateDoc(req.user, 'GRN')) {
       cleanupUploadedFiles(uploadedFiles);
-      return response.forbidden(res, 'User does not have access to create GRNs');
+      return response.forbidden(res, 'User does not have permission to create GRNs');
     }
 
     let data;
@@ -532,15 +558,17 @@ export const createGrn = async (req, res) => {
 
       // Advisory lock for atomic GRN numbering across concurrent submissions
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${GRN_ADVISORY_LOCK_KEY})`;
-      const [site, store, maxRes] = await Promise.all([
+      const [site, store, maxRes, lookup] = await Promise.all([
         tx.site.findUnique({ where: { siteId: lockedWo.site_id } }),
         tx.store.findUnique({ where: { id: lockedWo.store_id } }),
-        tx.$queryRaw`SELECT COALESCE(MAX(grn_id), 0) + 1 AS next_grn_id FROM grn`
+        tx.$queryRaw`SELECT COALESCE(MAX(grn_id), 0) + 1 AS next_grn_id FROM grn`,
+        getCentralSiteLookup(req.headers.authorization || null)
       ]);
 
+      const resolvedSite = resolveCentralSiteForLocal(site, lookup);
       const nextGrnSrNo = Number(maxRes[0].next_grn_id);
       const padded = String(nextGrnSrNo).padStart(3, '0');
-      const grnNo = `${GRN_NUMBER_ORG_PREFIX}/${site.siteCode}/GRN/${fy}/${store.storeCode}/${padded}`;
+      const grnNo = `${GRN_NUMBER_ORG_PREFIX}/${resolvedSite.siteCode}/GRN/${fy}/${store.storeCode}/${padded}`;
 
       const grn = await tx.grn.create({
         data: {
@@ -589,6 +617,8 @@ export const createGrn = async (req, res) => {
       });
     });
 
+    await hydrateGrnsUsers(createdGrn);
+
     return response.created(res, 'GRN created successfully', serializeGrn(createdGrn, req));
   } catch (error) {
     cleanupUploadedFiles(uploadedFiles);
@@ -605,9 +635,9 @@ export const createGrn = async (req, res) => {
 export const updateGrn = async (req, res) => {
   const uploadedFiles = req.uploadedFiles || [];
   try {
-    if (!hasGrnAccess(req.user)) {
+    if (!canUpdateDoc(req.user, 'GRN')) {
       cleanupUploadedFiles(uploadedFiles);
-      return response.forbidden(res, 'User does not have access to edit GRNs');
+      return response.forbidden(res, 'User does not have permission to edit GRNs');
     }
 
     const grnId = Number(req.params.grnId);
@@ -848,6 +878,8 @@ export const updateGrn = async (req, res) => {
       deleteStoredFile(GRN_UPLOAD_DIR, fname);
     }
 
+    await hydrateGrnsUsers(updatedGrn);
+
     return response.success(res, 'GRN updated successfully', serializeGrn(updatedGrn, req));
   } catch (error) {
     cleanupUploadedFiles(uploadedFiles);
@@ -863,8 +895,8 @@ export const updateGrn = async (req, res) => {
 
 export const approveGrn = async (req, res) => {
   try {
-    if (!hasGrnAccess(req.user)) {
-      return response.forbidden(res, 'User does not have access to approve GRNs');
+    if (!canApproveDoc(req.user)) {
+      return response.forbidden(res, 'User does not have WO_APPROVE permission to approve GRNs');
     }
 
     const grnId = Number(req.params.grnId);
@@ -902,6 +934,8 @@ export const approveGrn = async (req, res) => {
       include: grnFullInclude
     });
 
+    await hydrateGrnsUsers(updated);
+
     return response.success(res, 'GRN approved successfully', serializeGrn(updated, req));
   } catch (error) {
     return response.serverError(res, 'Failed to approve GRN', error);
@@ -910,7 +944,7 @@ export const approveGrn = async (req, res) => {
 
 export const cancelGrn = async (req, res) => {
   try {
-    if (!hasWoRights(req.user)) {
+    if (!canReadDoc(req.user, 'GRN')) {
       return response.forbidden(res, 'User does not have access to cancel GRNs');
     }
 
@@ -952,6 +986,12 @@ export const cancelGrn = async (req, res) => {
       if (lockedGrn.status === 'Cancel') {
         const err = new Error('GRN is already cancelled');
         err.statusCode = 409;
+        throw err;
+      }
+
+      if (lockedGrn.status === 'Pending' && !canCancelPendingDoc(req.user, 'GRN')) {
+        const err = new Error('User does not have permission to cancel a Pending GRN');
+        err.statusCode = 403;
         throw err;
       }
 
@@ -1008,6 +1048,8 @@ export const cancelGrn = async (req, res) => {
       });
     });
 
+    await hydrateGrnsUsers(cancelled);
+
     return response.success(res, 'GRN cancelled successfully', serializeGrn(cancelled, req));
   } catch (error) {
     if (error.statusCode === 403) return response.forbidden(res, error.message);
@@ -1019,7 +1061,7 @@ export const cancelGrn = async (req, res) => {
 
 export const generateGrnPdf = async (req, res) => {
   try {
-    if (!hasGrnAccess(req.user)) {
+    if (!canReadDoc(req.user, 'GRN')) {
       return response.forbidden(res, 'User does not have access to print GRNs');
     }
 
@@ -1042,6 +1084,8 @@ export const generateGrnPdf = async (req, res) => {
       return response.forbidden(res, 'User does not have access to this site');
     }
 
+    await hydrateGrnsUsers(grn);
+
     return streamGrnPdf(grn, req.user, res);
   } catch (error) {
     if (!res.headersSent) {
@@ -1052,7 +1096,7 @@ export const generateGrnPdf = async (req, res) => {
 
 export const listGrnDocs = async (req, res) => {
   try {
-    if (!hasGrnAccess(req.user)) {
+    if (!canReadDoc(req.user, 'GRN')) {
       return response.forbidden(res, 'User does not have access to GRN Documents');
     }
 
@@ -1088,6 +1132,8 @@ export const listGrnDocs = async (req, res) => {
       orderBy: { id: 'desc' }
     });
 
+    await hydrateSiteOnRecords(docs, req.headers.authorization || null);
+
     const formatted = docs.map((d) => ({
       id: d.id,
       grnId: d.grnId,
@@ -1109,8 +1155,8 @@ export const listGrnDocs = async (req, res) => {
 
 export const deleteGrnDoc = async (req, res) => {
   try {
-    if (!hasGrnAccess(req.user)) {
-      return response.forbidden(res, 'User does not have access to delete GRN Documents');
+    if (!canDeleteDoc(req.user, 'GRN')) {
+      return response.forbidden(res, 'User does not have DELETE permission to delete GRN Documents');
     }
 
     const attachmentId = Number(req.params.attachmentId);
