@@ -5,3 +5,4 @@ uploads/
 dist/
 coverage/
 package-lock.json
+requirement.md
