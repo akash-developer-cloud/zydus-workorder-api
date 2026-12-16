@@ -517,6 +517,14 @@ describe('Work Order & GRN Management API', () => {
       headers: { Authorization: `Bearer ${superAdminToken}` }
     });
     assert.strictEqual(rptAwo.status, 200);
+    const rptAwoBody = await rptAwo.json();
+    if (rptAwoBody.data.length > 0) {
+      const firstRow = rptAwoBody.data[0];
+      assert.ok('sub' in firstRow, 'AWO report row must include sub (Subject)');
+      assert.ok('reference' in firstRow, 'AWO report row must include reference');
+      assert.ok('refDate' in firstRow, 'AWO report row must include refDate');
+      assert.ok('createdBy' in firstRow, 'AWO report row must include createdBy');
+    }
 
     const rptExport = await fetch(`${baseUrl}/reports/export?type=grn`, {
       headers: { Authorization: `Bearer ${superAdminToken}` }
